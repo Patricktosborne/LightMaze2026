@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 
 /**
- * Samples the front-facing camera to estimate:
- *  - Room color temperature (warm/cool RGB tint)
+ * Continuously samples the front-facing camera to estimate:
+ *  - Vivid room color temperature (warm/cool RGB tint)
  *  - Ambient brightness
  *  - Dominant light direction (centroid of brightest pixels)
- *  - A smoothly blended live equirectangular reflection texture for the chrome marble
+ *  - A live equirectangular reflection texture for the chrome marble
  */
 export class RoomLightSensor {
   constructor(videoEl) {
@@ -32,12 +32,12 @@ export class RoomLightSensor {
 
     // Smoothed output state
     this.color = new THREE.Color(0xfff4e6);
-    this.brightness = 0.65;
+    this.brightness = 0.7;
     this.dirX = -0.35; // -1 (left) to +1 (right)
     this.dirY = -0.45; // -1 (top) to +1 (bottom)
     this.lastSampleTime = 0;
     this.lastEnvTime = 0;
-    this.envDirty = false;
+    this.frameCount = 0;
   }
 
   async start() {
@@ -51,11 +51,14 @@ export class RoomLightSensor {
           facingMode: 'user',
           width: { ideal: 160 },
           height: { ideal: 120 },
-          frameRate: { ideal: 15, max: 30 },
+          frameRate: { ideal: 24, max: 30 },
         },
         audio: false,
       });
       this.video.srcObject = this.stream;
+      this.video.setAttribute('playsinline', '');
+      this.video.setAttribute('webkit-playsinline', '');
+      this.video.muted = true;
       await this.video.play();
       this.active = true;
       return true;
@@ -76,11 +79,18 @@ export class RoomLightSensor {
   }
 
   update(nowMs) {
-    if (!this.active || this.video.readyState < 2) return false;
+    if (!this.active) return false;
 
-    // Sample room light ~8 times per second
-    if (nowMs - this.lastSampleTime >= 120) {
+    // Keep iOS Safari video alive if it ever auto-pauses
+    if (this.video.paused && this.stream) {
+      this.video.play().catch(() => {});
+    }
+    if (this.video.readyState < 2 || this.video.videoWidth === 0) return false;
+
+    // Sample room light ~10 times per second
+    if (nowMs - this.lastSampleTime >= 100) {
       this.lastSampleTime = nowMs;
+      this.frameCount++;
       this.sampleCtx.drawImage(this.video, 0, 0, this.sampleW, this.sampleH);
       const data = this.sampleCtx.getImageData(0, 0, this.sampleW, this.sampleH).data;
 
@@ -105,8 +115,8 @@ export class RoomLightSensor {
           sumB += b;
           sumLum += lum;
 
-          // Emphasize bright light sources (windows, lamps) for directionality
-          const w = lum * lum * lum + 0.001;
+          // Strongly weight bright light sources (windows, ceiling lamps)
+          const w = lum * lum * lum * lum + 0.0005;
           // Mirror X because front camera faces the user
           const nx = -((x / (this.sampleW - 1)) * 2 - 1);
           weightedX += nx * w;
@@ -120,49 +130,54 @@ export class RoomLightSensor {
       const avgB = sumB / total;
       const avgLum = sumLum / total;
 
-      // Normalize RGB to extract warm/cool tint without crushing saturation or going black
-      const maxC = Math.max(avgR, avgG, avgB, 0.05);
-      const tintR = 0.55 + 0.45 * (avgR / maxC);
-      const tintG = 0.55 + 0.45 * (avgG / maxC);
-      const tintB = 0.55 + 0.45 * (avgB / maxC);
+      // Exaggerate warm/cool room color temperature so room lighting changes are clearly visible
+      const maxC = Math.max(avgR, avgG, avgB, 0.04);
+      const nr = avgR / maxC;
+      const ng = avgG / maxC;
+      const nb = avgB / maxC;
+      const mean = (nr + ng + nb) / 3;
+      const boost = 1.45; // amplify warm/cool difference
+      const tintR = THREE.MathUtils.clamp(mean + (nr - mean) * boost, 0.35, 1.0);
+      const tintG = THREE.MathUtils.clamp(mean + (ng - mean) * boost, 0.35, 1.0);
+      const tintB = THREE.MathUtils.clamp(mean + (nb - mean) * boost, 0.35, 1.0);
 
       const targetColor = new THREE.Color(tintR, tintG, tintB);
-      this.color.lerp(targetColor, 0.22);
+      this.color.lerp(targetColor, 0.28);
 
-      const targetBright = Math.min(1.0, Math.max(0.28, avgLum * 1.45));
-      this.brightness += (targetBright - this.brightness) * 0.2;
+      // Wider brightness dynamic range (dim room vs bright window)
+      const targetBright = THREE.MathUtils.clamp(0.22 + avgLum * 1.65, 0.22, 1.35);
+      this.brightness += (targetBright - this.brightness) * 0.24;
 
-      const targetDirX = Math.max(-1, Math.min(1, (weightedX / weightSum) * 1.9));
-      const targetDirY = Math.max(-1, Math.min(1, (weightedY / weightSum) * 1.9));
-      this.dirX += (targetDirX - this.dirX) * 0.18;
-      this.dirY += (targetDirY - this.dirY) * 0.18;
+      const targetDirX = THREE.MathUtils.clamp((weightedX / weightSum) * 2.4, -1.2, 1.2);
+      const targetDirY = THREE.MathUtils.clamp((weightedY / weightSum) * 2.4, -1.2, 1.2);
+      this.dirX += (targetDirX - this.dirX) * 0.25;
+      this.dirY += (targetDirY - this.dirY) * 0.25;
     }
 
-    // Update blurred live room environment map ~4 times per second for chrome marble reflection
-    if (nowMs - this.lastEnvTime >= 240) {
+    // Continuously update live room environment map (~6 FPS) for chrome marble reflections
+    if (nowMs - this.lastEnvTime >= 160) {
       this.lastEnvTime = nowMs;
       const ctx = this.envCtx;
       const w = this.envCanvas.width;
       const h = this.envCanvas.height;
 
-      // Warm wooden floor bounce on the bottom half of the equirectangular sphere
+      // Warm wooden board bounce on lower hemisphere
       ctx.globalAlpha = 1.0;
-      const grad = ctx.createLinearGradient(0, h * 0.48, 0, h);
-      grad.addColorStop(0, '#5a3a22');
-      grad.addColorStop(1, '#26160c');
+      const grad = ctx.createLinearGradient(0, h * 0.46, 0, h);
+      grad.addColorStop(0, '#734b2b');
+      grad.addColorStop(1, '#2a180d');
       ctx.fillStyle = grad;
-      ctx.fillRect(0, h * 0.5, w, h * 0.5);
+      ctx.fillRect(0, h * 0.48, w, h * 0.52);
 
-      // Blend mirrored front-camera room view into the upper hemisphere
+      // Blend mirrored live front-camera room view into upper hemisphere
       ctx.save();
-      ctx.globalAlpha = 0.35;
+      ctx.globalAlpha = 0.55;
       ctx.translate(w, 0);
       ctx.scale(-1, 1);
       ctx.drawImage(this.video, 0, 0, w, h * 0.55);
       ctx.restore();
 
       this.envTexture.needsUpdate = true;
-      this.envDirty = true;
       return true;
     }
 

@@ -78,8 +78,8 @@
     </div>
   </div>
 
-  <!-- Hidden video element for front-camera ambient light sampling -->
-  <video id="room-video" playsinline muted autoplay style="display:none;"></video>
+  <!-- Off-screen (but rendered) video element so iOS Safari never pauses front-camera frame decoding -->
+  <video id="room-video" playsinline webkit-playsinline muted autoplay style="position:fixed;top:0;left:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1;"></video>
 
   <script type="module" src="app.js"></script>
 </body>

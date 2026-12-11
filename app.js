@@ -27,6 +27,26 @@ const videoEl = document.getElementById('room-video');
 const sound = new SoundEngine();
 const roomLight = new RoomLightSensor(videoEl);
 
+// Dynamic board dimensions (adapts height to fill portrait phone screens edge-to-edge)
+const BASE_HEIGHT = BOARD.height; // 15.0
+const FRAME_W = 0.42;
+let activeHeight = BASE_HEIGHT;
+let scaleZ = 1.0;
+
+function computeBoardDimensions() {
+  const aspect = window.innerWidth / window.innerHeight;
+  const totalW = BOARD.width + FRAME_W * 2;
+  if (aspect < 0.82) {
+    // Portrait phone: match the exact screen aspect ratio so the wooden frame hugs all 4 edges
+    const targetTotalH = totalW / aspect;
+    activeHeight = Math.max(12.0, Math.min(26.0, targetTotalH - FRAME_W * 2));
+  } else {
+    activeHeight = BASE_HEIGHT;
+  }
+  scaleZ = activeHeight / BASE_HEIGHT;
+}
+computeBoardDimensions();
+
 // Renderer Setup
 const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 const renderer = new THREE.WebGLRenderer({
@@ -38,39 +58,58 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.12;
+renderer.toneMappingExposure = 1.15;
 container.appendChild(renderer.domElement);
 
-// Scene & Camera
+// Scene & Off-Axis Camera (strictly top-down orientation -> NEVER rotates compared to screen)
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x16100c);
 
-const camera = new THREE.PerspectiveCamera(34, window.innerWidth / window.innerHeight, 0.5, 80);
-let baseCamY = 26;
+const CAM_Y = 20.0;
+const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.5, 80);
+camera.rotation.set(-Math.PI / 2, 0, 0); // +X right, +Y up (-Z world), -Z forward (-Y world)
 
-function updateCameraFraming() {
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  camera.aspect = w / h;
-  camera.updateProjectionMatrix();
+let smoothEyeX = 0;
+let smoothEyeZ = 0;
 
-  const totalW = BOARD.width + BOARD.frameWidth * 2 + 0.5;
-  const totalH = BOARD.height + BOARD.frameWidth * 2 + 1.4; // room for top HUD
-  const vFov = THREE.MathUtils.degToRad(camera.fov);
-  const hFov = 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect);
+/**
+ * Off-axis asymmetric frustum projection:
+ * Pins the outer wooden frame's top rim strictly to the 4 edges of the screen
+ * while shifting the virtual eye position with tilt for dramatic 3D box parallax
+ * and zero screen rotation.
+ */
+function updateOffAxisCamera(eyeX, eyeZ) {
+  const aspect = window.innerWidth / window.innerHeight;
+  const halfOuterW = BOARD.width / 2 + FRAME_W;
+  const halfOuterH = activeHeight / 2 + FRAME_W;
 
-  const distH = (totalH / 2) / Math.tan(vFov / 2);
-  const distW = (totalW / 2) / Math.tan(hFov / 2);
-  baseCamY = Math.max(distH, distW);
+  let viewHalfW;
+  let viewHalfH;
+  if (aspect <= halfOuterW / halfOuterH) {
+    viewHalfW = halfOuterW;
+    viewHalfH = halfOuterW / aspect;
+  } else {
+    viewHalfH = halfOuterH;
+    viewHalfW = halfOuterH * aspect;
+  }
 
-  camera.position.set(0, baseCamY, 1.35);
-  camera.lookAt(0, -0.2, 0);
+  const rimY = BOARD.frameHeight;
+  const distToRim = CAM_Y - rimY;
+  const near = camera.near;
+  const far = camera.far;
+  const scale = near / distToRim;
+
+  const left = (-viewHalfW - eyeX) * scale;
+  const right = (viewHalfW - eyeX) * scale;
+  const top = (viewHalfH + eyeZ) * scale;
+  const bottom = (-viewHalfH + eyeZ) * scale;
+
+  camera.position.set(eyeX, CAM_Y, eyeZ);
+  camera.rotation.set(-Math.PI / 2, 0, 0);
+  camera.projectionMatrix.makePerspective(left, right, top, bottom, near, far);
+  camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
 }
-updateCameraFraming();
-window.addEventListener('resize', () => {
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  updateCameraFraming();
-});
+updateOffAxisCamera(0, 0);
 
 // Environment Map (Studio fallback + live room-camera reflection)
 const pmremGenerator = new THREE.PMREMGenerator(renderer);
@@ -80,7 +119,6 @@ function createStudioEnvMap() {
   const envScene = new THREE.Scene();
   envScene.background = new THREE.Color(0x201812);
 
-  // Warm overhead softbox
   const softbox = new THREE.Mesh(
     new THREE.PlaneGeometry(14, 14),
     new THREE.MeshBasicMaterial({ color: 0xfff5e4, side: THREE.DoubleSide })
@@ -89,7 +127,6 @@ function createStudioEnvMap() {
   softbox.lookAt(0, 0, 0);
   envScene.add(softbox);
 
-  // Cool side window highlight
   const windowLight = new THREE.Mesh(
     new THREE.PlaneGeometry(10, 12),
     new THREE.MeshBasicMaterial({ color: 0xd8ecff, side: THREE.DoubleSide })
@@ -98,7 +135,6 @@ function createStudioEnvMap() {
   windowLight.lookAt(0, 0, 0);
   envScene.add(windowLight);
 
-  // Warm rim accent
   const rim = new THREE.Mesh(
     new THREE.PlaneGeometry(12, 6),
     new THREE.MeshBasicMaterial({ color: 0xffc88a, side: THREE.DoubleSide })
@@ -107,7 +143,6 @@ function createStudioEnvMap() {
   rim.lookAt(0, 0, 0);
   envScene.add(rim);
 
-  // Wood bounce floor
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(30, 30),
     new THREE.MeshBasicMaterial({ color: 0x7a4e2a, side: THREE.DoubleSide })
@@ -116,8 +151,7 @@ function createStudioEnvMap() {
   floor.position.y = -4;
   envScene.add(floor);
 
-  const rt = pmremGenerator.fromScene(envScene, 0.04);
-  return rt;
+  return pmremGenerator.fromScene(envScene, 0.04);
 }
 
 const studioEnvRT = createStudioEnvMap();
@@ -125,27 +159,27 @@ let liveEnvRT = null;
 scene.environment = studioEnvRT.texture;
 
 // Lights
-const hemiLight = new THREE.HemisphereLight(0xfff5e8, 0x4a2f1a, 0.72);
+const hemiLight = new THREE.HemisphereLight(0xfff5e8, 0x4a2f1a, 0.62);
 scene.add(hemiLight);
 
-const keyLight = new THREE.DirectionalLight(0xfff4e2, 2.35);
-keyLight.position.set(-5.5, 16, -6.5);
+const keyLight = new THREE.DirectionalLight(0xfff4e2, 2.6);
+keyLight.position.set(-5.5, 14, -6.5);
 keyLight.castShadow = true;
 const shadowRes = isMobile ? 1024 : 2048;
 keyLight.shadow.mapSize.set(shadowRes, shadowRes);
-keyLight.shadow.camera.near = 4;
-keyLight.shadow.camera.far = 36;
-keyLight.shadow.camera.left = -7.5;
-keyLight.shadow.camera.right = 7.5;
-keyLight.shadow.camera.top = 10.5;
-keyLight.shadow.camera.bottom = -10.5;
+keyLight.shadow.camera.near = 2;
+keyLight.shadow.camera.far = 42;
+keyLight.shadow.camera.left = -8.5;
+keyLight.shadow.camera.right = 8.5;
+keyLight.shadow.camera.top = 14.5;
+keyLight.shadow.camera.bottom = -14.5;
 keyLight.shadow.bias = -0.0005;
-keyLight.shadow.normalBias = 0.025;
-keyLight.shadow.radius = 3.2;
+keyLight.shadow.normalBias = 0.028;
+keyLight.shadow.radius = 3.0;
 scene.add(keyLight);
 
-const fillLight = new THREE.DirectionalLight(0xcfe4ff, 0.55);
-fillLight.position.set(7, 10, 6);
+const fillLight = new THREE.DirectionalLight(0xcfe4ff, 0.65);
+fillLight.position.set(8, 9, 7);
 scene.add(fillLight);
 
 // Procedural PBR Wood Materials
@@ -165,12 +199,12 @@ deckWood.roughnessMap.repeat.set(0.14, 0.14);
 const deckMaterial = new THREE.MeshPhysicalMaterial({
   map: deckWood.map,
   bumpMap: deckWood.bumpMap,
-  bumpScale: 0.018,
+  bumpScale: 0.022,
   roughnessMap: deckWood.roughnessMap,
-  roughness: 0.58,
-  metalness: 0.02,
-  clearcoat: 0.42,
-  clearcoatRoughness: 0.28,
+  roughness: 0.48,
+  metalness: 0.03,
+  clearcoat: 0.58,
+  clearcoatRoughness: 0.22,
 });
 
 const walnutWood = createWoodTextures({
@@ -186,12 +220,12 @@ const walnutWood = createWoodTextures({
 const wallMaterial = new THREE.MeshPhysicalMaterial({
   map: walnutWood.map,
   bumpMap: walnutWood.bumpMap,
-  bumpScale: 0.024,
+  bumpScale: 0.026,
   roughnessMap: walnutWood.roughnessMap,
-  roughness: 0.52,
-  metalness: 0.03,
-  clearcoat: 0.35,
-  clearcoatRoughness: 0.3,
+  roughness: 0.46,
+  metalness: 0.04,
+  clearcoat: 0.45,
+  clearcoatRoughness: 0.26,
 });
 
 const holeInteriorMaterial = new THREE.MeshStandardMaterial({
@@ -203,18 +237,18 @@ const holeInteriorMaterial = new THREE.MeshStandardMaterial({
 const brassMaterial = new THREE.MeshPhysicalMaterial({
   color: 0xe6b85c,
   metalness: 0.92,
-  roughness: 0.22,
-  clearcoat: 0.6,
+  roughness: 0.2,
+  clearcoat: 0.7,
 });
 
 // Silver Chrome Marble
 const marbleMaterial = new THREE.MeshPhysicalMaterial({
-  color: 0xf4f7fa,
+  color: 0xf6f8fb,
   metalness: 1.0,
-  roughness: 0.045,
+  roughness: 0.035,
   clearcoat: 1.0,
-  clearcoatRoughness: 0.03,
-  envMapIntensity: 1.45,
+  clearcoatRoughness: 0.025,
+  envMapIntensity: 1.65,
 });
 
 const marbleMesh = new THREE.Mesh(
@@ -230,25 +264,36 @@ const contactShadowMat = new THREE.MeshBasicMaterial({
   map: createContactShadowTexture(),
   transparent: true,
   depthWrite: false,
-  opacity: 0.78,
+  opacity: 0.8,
 });
 const contactShadow = new THREE.Mesh(
-  new THREE.PlaneGeometry(BOARD.marbleRadius * 2.75, BOARD.marbleRadius * 2.75),
+  new THREE.PlaneGeometry(BOARD.marbleRadius * 2.8, BOARD.marbleRadius * 2.8),
   contactShadowMat
 );
 contactShadow.rotation.x = -Math.PI / 2;
 contactShadow.position.y = 0.008;
 scene.add(contactShadow);
 
-// Build Static Outer Wooden Frame & Dark Sub-box
-const frameGroup = new THREE.Group();
+// Outer Wooden Frame & Sub-Box (rebuilt cleanly on resize)
+let frameGroup = new THREE.Group();
 scene.add(frameGroup);
 
+function disposeGroup(group) {
+  group.traverse((obj) => {
+    if (obj.geometry) obj.geometry.dispose();
+  });
+  scene.remove(group);
+}
+
 function buildOuterFrame() {
-  const fw = BOARD.frameWidth;
+  disposeGroup(frameGroup);
+  frameGroup = new THREE.Group();
+  scene.add(frameGroup);
+
+  const fw = FRAME_W;
   const fh = BOARD.frameHeight;
   const hw = BOARD.width / 2;
-  const hh = BOARD.height / 2;
+  const hh = activeHeight / 2;
   const baseY = -BOARD.thickness;
   const totalH = fh + BOARD.thickness;
 
@@ -267,7 +312,7 @@ function buildOuterFrame() {
   frameGroup.add(botRail);
 
   // Left & Right rails
-  const lrGeo = new THREE.BoxGeometry(fw, totalH, BOARD.height);
+  const lrGeo = new THREE.BoxGeometry(fw, totalH, activeHeight);
   const leftRail = new THREE.Mesh(lrGeo, wallMaterial);
   leftRail.position.set(-(hw + fw / 2), baseY + totalH / 2, 0);
   leftRail.castShadow = true;
@@ -282,33 +327,46 @@ function buildOuterFrame() {
 
   // Dark recessed cavity beneath the board so holes look genuinely deep
   const cavity = new THREE.Mesh(
-    new THREE.PlaneGeometry(BOARD.width + 0.4, BOARD.height + 0.4),
+    new THREE.PlaneGeometry(BOARD.width + 0.4, activeHeight + 0.4),
     new THREE.MeshStandardMaterial({ color: 0x090604, roughness: 0.95 })
   );
   cavity.rotation.x = -Math.PI / 2;
-  cavity.position.y = -BOARD.thickness - 0.55;
+  cavity.position.y = -BOARD.thickness - 0.65;
   frameGroup.add(cavity);
 }
 buildOuterFrame();
 
-// Level Geometry Container
+// Level Geometry Container (scaled vertically to fill screen cleanly)
 let levelGroup = new THREE.Group();
 scene.add(levelGroup);
 let currentLevelIndex = 0;
-let currentLevel = LEVELS[0];
+let activeLevel = null;
 let goalRingMesh = null;
 
-function disposeGroup(group) {
-  group.traverse((obj) => {
-    if (obj.geometry) obj.geometry.dispose();
-  });
-  scene.remove(group);
+function buildScaledLevel(rawLevel) {
+  return {
+    name: rawLevel.name,
+    subtitle: rawLevel.subtitle,
+    start: { x: rawLevel.start.x, z: rawLevel.start.z * scaleZ },
+    goal: { x: rawLevel.goal.x, z: rawLevel.goal.z * scaleZ },
+    walls: rawLevel.walls.map((w) => ({
+      x: w.x,
+      z: w.z * scaleZ,
+      w: w.w,
+      // Stretch vertical walls proportionally; keep horizontal wall thickness constant
+      d: w.d > w.w ? w.d * scaleZ : w.d,
+    })),
+    holes: rawLevel.holes.map((h) => ({
+      x: h.x,
+      z: h.z * scaleZ,
+    })),
+  };
 }
 
 function loadLevel(index) {
   currentLevelIndex = ((index % LEVELS.length) + LEVELS.length) % LEVELS.length;
-  currentLevel = LEVELS[currentLevelIndex];
-  levelBtn.textContent = currentLevel.name;
+  activeLevel = buildScaledLevel(LEVELS[currentLevelIndex]);
+  levelBtn.textContent = activeLevel.name;
 
   disposeGroup(levelGroup);
   levelGroup = new THREE.Group();
@@ -316,7 +374,7 @@ function loadLevel(index) {
 
   // 1. Extruded Wooden Board with Real Physical Holes
   const hw = BOARD.width / 2;
-  const hh = BOARD.height / 2;
+  const hh = activeHeight / 2;
   const shape = new THREE.Shape();
   shape.moveTo(-hw, -hh);
   shape.lineTo(hw, -hh);
@@ -324,9 +382,8 @@ function loadLevel(index) {
   shape.lineTo(-hw, hh);
   shape.closePath();
 
-  for (const h of currentLevel.holes) {
+  for (const h of activeLevel.holes) {
     const holePath = new THREE.Path();
-    // Shape Y maps to -World Z when rotated by -PI/2 around X
     holePath.absarc(h.x, -h.z, BOARD.holeRadius, 0, Math.PI * 2, true);
     shape.holes.push(holePath);
   }
@@ -343,8 +400,8 @@ function loadLevel(index) {
   levelGroup.add(deckMesh);
 
   // 2. Subtle dark chamfer rims around each hole
-  const rimGeo = new THREE.TorusGeometry(BOARD.holeRadius + 0.015, 0.026, 10, 32);
-  for (const h of currentLevel.holes) {
+  const rimGeo = new THREE.TorusGeometry(BOARD.holeRadius + 0.015, 0.028, 10, 32);
+  for (const h of activeLevel.holes) {
     const rim = new THREE.Mesh(rimGeo, holeInteriorMaterial);
     rim.rotation.x = Math.PI / 2;
     rim.position.set(h.x, 0.002, h.z);
@@ -352,11 +409,12 @@ function loadLevel(index) {
     levelGroup.add(rim);
   }
 
-  // 3. Wooden Maze Walls
-  for (const w of currentLevel.walls) {
-    const geo = new THREE.BoxGeometry(w.w, BOARD.wallHeight, w.d);
+  // 3. Wooden Maze Walls (taller walls make 3D tilt parallax & shadows pop!)
+  const wallH = BOARD.wallHeight + 0.14;
+  for (const w of activeLevel.walls) {
+    const geo = new THREE.BoxGeometry(w.w, wallH, w.d);
     const mesh = new THREE.Mesh(geo, wallMaterial);
-    mesh.position.set(w.x, BOARD.wallHeight / 2, w.z);
+    mesh.position.set(w.x, wallH / 2, w.z);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     levelGroup.add(mesh);
@@ -372,7 +430,7 @@ function loadLevel(index) {
     })
   );
   startRing.rotation.x = -Math.PI / 2;
-  startRing.position.set(currentLevel.start.x, 0.006, currentLevel.start.z);
+  startRing.position.set(activeLevel.start.x, 0.006, activeLevel.start.z);
   levelGroup.add(startRing);
 
   // 5. Brass Goal Ring & Recessed Dish
@@ -381,7 +439,7 @@ function loadLevel(index) {
     brassMaterial
   );
   goalRingMesh.rotation.x = Math.PI / 2;
-  goalRingMesh.position.set(currentLevel.goal.x, 0.025, currentLevel.goal.z);
+  goalRingMesh.position.set(activeLevel.goal.x, 0.025, activeLevel.goal.z);
   goalRingMesh.castShadow = true;
   levelGroup.add(goalRingMesh);
 
@@ -394,9 +452,22 @@ function loadLevel(index) {
     })
   );
   goalCenter.rotation.x = -Math.PI / 2;
-  goalCenter.position.set(currentLevel.goal.x, 0.005, currentLevel.goal.z);
+  goalCenter.position.set(activeLevel.goal.x, 0.005, activeLevel.goal.z);
   levelGroup.add(goalCenter);
 }
+
+// Handle Viewport Resizes (e.g. Safari URL bar show/hide)
+window.addEventListener('resize', () => {
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  const prevScaleZ = scaleZ;
+  computeBoardDimensions();
+  if (Math.abs(scaleZ - prevScaleZ) > 0.01) {
+    buildOuterFrame();
+    loadLevel(currentLevelIndex);
+    state.z = (state.z / prevScaleZ) * scaleZ;
+  }
+  updateOffAxisCamera(smoothEyeX, smoothEyeZ);
+});
 
 // Game & Physics State
 const state = {
@@ -409,22 +480,20 @@ const state = {
   vz: 0,
   elapsed: 0,
   fallingHole: null,
-  // Tilt input in normalized [-1, 1] range
   tiltX: 0,
   tiltZ: 0,
-  // Raw device orientation
   hasDeviceTilt: false,
   rawBeta: 0,
   rawGamma: 0,
-  zeroBeta: 20, // Comfortable default iPhone holding angle
+  zeroBeta: 20,
   zeroGamma: 0,
   needsAutoZero: true,
 };
 
 function dropMarbleAtStart() {
   state.phase = 'dropping';
-  state.x = currentLevel.start.x;
-  state.z = currentLevel.start.z;
+  state.x = activeLevel.start.x;
+  state.z = activeLevel.start.z;
   state.y = 3.2;
   state.vx = 0;
   state.vy = 0;
@@ -445,18 +514,14 @@ function handleOrientation(e) {
   state.rawGamma = e.gamma;
 
   if (state.needsAutoZero) {
-    // Auto-zero to the user's current comfortable holding posture (clamped to sane range)
     state.zeroBeta = Math.max(-25, Math.min(55, e.beta));
     state.zeroGamma = Math.max(-25, Math.min(25, e.gamma));
     state.needsAutoZero = false;
   }
 
-  const maxAngle = 24; // degrees for full tilt
-  const dx = THREE.MathUtils.clamp((e.gamma - state.zeroGamma) / maxAngle, -1, 1);
-  const dz = THREE.MathUtils.clamp((e.beta - state.zeroBeta) / maxAngle, -1, 1);
-
-  state.tiltX = dx;
-  state.tiltZ = dz;
+  const maxAngle = 22; // degrees for full tilt
+  state.tiltX = THREE.MathUtils.clamp((e.gamma - state.zeroGamma) / maxAngle, -1, 1);
+  state.tiltZ = THREE.MathUtils.clamp((e.beta - state.zeroBeta) / maxAngle, -1, 1);
 }
 
 const keys = new Set();
@@ -480,8 +545,8 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
 });
 window.addEventListener('pointermove', (e) => {
   if (!dragging || state.hasDeviceTilt) return;
-  state.tiltX = THREE.MathUtils.clamp((e.clientX - dragStartX) / 90, -1, 1);
-  state.tiltZ = THREE.MathUtils.clamp((e.clientY - dragStartY) / 90, -1, 1);
+  state.tiltX = THREE.MathUtils.clamp((e.clientX - dragStartX) / 85, -1, 1);
+  state.tiltZ = THREE.MathUtils.clamp((e.clientY - dragStartY) / 85, -1, 1);
 });
 window.addEventListener('pointerup', () => {
   if (!dragging) return;
@@ -500,19 +565,18 @@ function updateKeyboardTilt() {
   if (keys.has('arrowright') || keys.has('d')) kx += 1;
   if (keys.has('arrowup') || keys.has('w')) kz -= 1;
   if (keys.has('arrowdown') || keys.has('s')) kz += 1;
-  state.tiltX += (kx * 0.72 - state.tiltX) * 0.18;
-  state.tiltZ += (kz * 0.72 - state.tiltZ) * 0.18;
+  state.tiltX += (kx * 0.85 - state.tiltX) * 0.16;
+  state.tiltZ += (kz * 0.85 - state.tiltZ) * 0.16;
 }
 
 // Physics Step (fixed sub-steps for rock-solid collision)
 const ROLL_AXIS = new THREE.Vector3();
 const ROLL_QUAT = new THREE.Quaternion();
-const UP_VEC = new THREE.Vector3(0, 1, 0);
 
 function stepPhysics(dt) {
   const R = BOARD.marbleRadius;
   const hw = BOARD.width / 2 - R;
-  const hh = BOARD.height / 2 - R;
+  const hh = activeHeight / 2 - R;
 
   if (state.phase === 'dropping') {
     state.vy -= 28 * dt;
@@ -536,7 +600,6 @@ function stepPhysics(dt) {
     state.x += state.vx * dt;
     state.z += state.vz * dt;
 
-    // Keep falling marble inside the circular hole shaft
     if (state.fallingHole) {
       const dx = state.x - state.fallingHole.x;
       const dz = state.z - state.fallingHole.z;
@@ -577,7 +640,6 @@ function stepPhysics(dt) {
   state.vx *= damping;
   state.vz *= damping;
 
-  // Cap max speed
   const speed = Math.hypot(state.vx, state.vz);
   const maxSpeed = 11.5;
   if (speed > maxSpeed) {
@@ -612,7 +674,7 @@ function stepPhysics(dt) {
   }
 
   // Maze Wall Collisions (circle vs AABB)
-  for (const wall of currentLevel.walls) {
+  for (const wall of activeLevel.walls) {
     const minX = wall.x - wall.w / 2;
     const maxX = wall.x + wall.w / 2;
     const minZ = wall.z - wall.d / 2;
@@ -644,13 +706,12 @@ function stepPhysics(dt) {
 
   // Hole Rim Pull & Fall Detection
   let dipY = 0;
-  for (const hole of currentLevel.holes) {
+  for (const hole of activeLevel.holes) {
     const dx = hole.x - state.x;
     const dz = hole.z - state.z;
     const dist = Math.hypot(dx, dz);
 
     if (dist < BOARD.holeRadius + R * 0.25) {
-      // Gentle beveled rim pull toward the hole center
       if (dist > 0.001) {
         const pullFactor = 1 - dist / (BOARD.holeRadius + R * 0.25);
         const pull = pullFactor * 14.0 * dt;
@@ -658,13 +719,11 @@ function stepPhysics(dt) {
         state.vz += (dz / dist) * pull;
       }
 
-      // Slight visual dip as the ball rolls over the hole lip
       if (dist < BOARD.holeRadius) {
         const ratio = Math.min(1, dist / BOARD.holeRadius);
         dipY = Math.max(dipY, (1 - ratio * ratio) * 0.16);
       }
 
-      // Past the tipping point -> drop through the hole!
       if (dist < BOARD.holeRadius * 0.72) {
         state.phase = 'falling';
         state.fallingHole = hole;
@@ -679,19 +738,19 @@ function stepPhysics(dt) {
   state.y = R - dipY;
 
   // Goal Check
-  const gdx = currentLevel.goal.x - state.x;
-  const gdz = currentLevel.goal.z - state.z;
+  const gdx = activeLevel.goal.x - state.x;
+  const gdz = activeLevel.goal.z - state.z;
   const gDist = Math.hypot(gdx, gdz);
   if (gDist < 0.48) {
     state.phase = 'won';
-    state.x = currentLevel.goal.x;
-    state.z = currentLevel.goal.z;
+    state.x = activeLevel.goal.x;
+    state.z = activeLevel.goal.z;
     state.y = R - 0.04;
     state.vx = 0;
     state.vz = 0;
     sound.playWin();
     winTimeEl.textContent = `${state.elapsed.toFixed(1)}s`;
-    winSubEl.textContent = `${currentLevel.name} cleared — nice steady hands!`;
+    winSubEl.textContent = `${activeLevel.name} cleared — nice steady hands!`;
     winOverlay.classList.remove('hidden');
     return;
   }
@@ -707,40 +766,64 @@ function stepPhysics(dt) {
   }
 }
 
-// Room Lighting Integration
-function updateRoomLighting(nowMs) {
-  if (!roomLight.active) {
+// Continuous Room Lighting + Exaggerated Tilt Light Swing
+function updateDynamicLighting(nowMs) {
+  let baseLightX = -4.5;
+  let baseLightZ = -5.5;
+  let baseBright = 0.85;
+
+  if (roomLight.active) {
+    const envUpdated = roomLight.update(nowMs);
+
+    baseLightX = roomLight.dirX * 11.0;
+    baseLightZ = roomLight.dirY * 12.0;
+    baseBright = roomLight.brightness;
+
+    // Continuously apply live room warmth/coolness and brightness
+    keyLight.color.copy(roomLight.color);
+    hemiLight.color.copy(roomLight.color);
+
+    // Subtle complementary fill tint
+    fillLight.color.copy(roomLight.color).offsetHSL(0.06, -0.1, 0.05);
+
+    const cssColor = `#${roomLight.color.getHexString()}`;
+    lightDot.style.background = cssColor;
+    lightDot.style.boxShadow = `0 0 10px ${cssColor}`;
+
+    // Continuously refresh chrome marble's live room reflection
+    if (envUpdated) {
+      const nextRT = pmremGenerator.fromEquirectangular(roomLight.envTexture);
+      if (liveEnvRT) liveEnvRT.dispose();
+      liveEnvRT = nextRT;
+      scene.environment = liveEnvRT.texture;
+    }
+  } else {
     lightDot.style.background = '#e8c494';
     lightDot.style.boxShadow = '0 0 6px rgba(232, 196, 148, 0.5)';
-    return;
   }
 
-  const envUpdated = roomLight.update(nowMs);
+  // Exaggerate light direction & shadow swing based on phone tilt!
+  // Tilting the board swings the overhead room light strongly relative to the board surface.
+  const tiltMag = Math.min(1.2, Math.hypot(state.tiltX, state.tiltZ));
+  const targetLightX = baseLightX - state.tiltX * 16.0;
+  const targetLightZ = baseLightZ - state.tiltZ * 17.0;
+  const targetLightY = Math.max(8.5, 14.5 + baseBright * 2.5 - tiltMag * 4.5);
 
-  // Move directional key light based on room's brightest direction
-  const targetX = roomLight.dirX * 11.5;
-  const targetZ = roomLight.dirY * 12.5;
-  keyLight.position.x += (targetX - keyLight.position.x) * 0.08;
-  keyLight.position.z += (targetZ - keyLight.position.z) * 0.08;
-  keyLight.position.y = 14.5 + roomLight.brightness * 3.0;
+  keyLight.position.x += (targetLightX - keyLight.position.x) * 0.14;
+  keyLight.position.z += (targetLightZ - keyLight.position.z) * 0.14;
+  keyLight.position.y += (targetLightY - keyLight.position.y) * 0.14;
 
-  // Apply warm/cool color tint & brightness
-  keyLight.color.copy(roomLight.color);
-  keyLight.intensity = 1.65 + roomLight.brightness * 1.45;
-  hemiLight.color.copy(roomLight.color);
-  hemiLight.intensity = 0.52 + roomLight.brightness * 0.45;
+  // Dynamic intensity & grazing specular contrast as tilt increases
+  keyLight.intensity = (1.55 + baseBright * 1.45) * (1.0 + tiltMag * 0.22);
+  hemiLight.intensity = 0.45 + baseBright * 0.42;
 
-  // Update HUD indicator dot to show detected room light color
-  const cssColor = `#${roomLight.color.getHexString()}`;
-  lightDot.style.background = cssColor;
-  lightDot.style.boxShadow = `0 0 9px ${cssColor}`;
+  // Counter-swing fill light so opposite wall sides shift illumination visibly
+  fillLight.position.set(-keyLight.position.x * 0.75, 9.5, -keyLight.position.z * 0.75);
+  fillLight.intensity = 0.42 + tiltMag * 0.35;
 
-  // Update chrome marble live environment map
-  if (envUpdated) {
-    const nextRT = pmremGenerator.fromEquirectangular(roomLight.envTexture);
-    if (liveEnvRT) liveEnvRT.dispose();
-    liveEnvRT = nextRT;
-    scene.environment = liveEnvRT.texture;
+  // Rotate environment reflection map with tilt so chrome marble & satin wood reflections visibly glide!
+  if (scene.environmentRotation) {
+    scene.environmentRotation.set(state.tiltZ * 0.85, 0, -state.tiltX * 0.85);
   }
 }
 
@@ -759,7 +842,6 @@ async function enableRoomCamera() {
 async function requestSensorsAndStart() {
   sound.unlock();
 
-  // iOS 13+ DeviceOrientation permission MUST be requested inside a click handler
   if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
     try {
       const res = await DeviceOrientationEvent.requestPermission();
@@ -773,14 +855,12 @@ async function requestSensorsAndStart() {
     window.addEventListener('deviceorientation', handleOrientation);
   }
 
-  // Optional front-camera room lighting
   if (useCameraCheck.checked) {
     await enableRoomCamera();
   } else {
     camLabel.textContent = 'Studio Light';
   }
 
-  // Keep iPhone screen awake while playing if supported
   if ('wakeLock' in navigator) {
     navigator.wakeLock.request('screen').catch(() => {});
   }
@@ -832,10 +912,8 @@ camBtn.addEventListener('click', async () => {
     roomLight.stop();
     scene.environment = studioEnvRT.texture;
     keyLight.color.setHex(0xfff4e2);
-    keyLight.intensity = 2.35;
-    keyLight.position.set(-5.5, 16, -6.5);
     hemiLight.color.setHex(0xfff5e8);
-    hemiLight.intensity = 0.72;
+    fillLight.color.setHex(0xcfe4ff);
     camLabel.textContent = 'Studio Light';
   } else {
     await enableRoomCamera();
@@ -844,7 +922,7 @@ camBtn.addEventListener('click', async () => {
 
 // Initialize Level 1
 loadLevel(0);
-marbleMesh.position.set(currentLevel.start.x, BOARD.marbleRadius, currentLevel.start.z);
+marbleMesh.position.set(activeLevel.start.x, BOARD.marbleRadius, activeLevel.start.z);
 
 // Main Animation Loop
 let lastTime = performance.now();
@@ -855,7 +933,6 @@ function animate(now) {
 
   updateKeyboardTilt();
 
-  // Fixed-step sub-stepping for smooth, tunnel-free physics
   const subSteps = 4;
   const subDt = frameDt / subSteps;
   for (let i = 0; i < subSteps; i++) {
@@ -870,16 +947,15 @@ function animate(now) {
   contactShadow.position.set(state.x, 0.008, state.z);
   const shadowScale = 1 + heightAboveBoard * 0.25;
   contactShadow.scale.set(shadowScale, shadowScale, 1);
-  contactShadowMat.opacity = 0.78 * Math.max(0, 1 - heightAboveBoard * 0.28) * inHoleFade;
+  contactShadowMat.opacity = 0.8 * Math.max(0, 1 - heightAboveBoard * 0.28) * inHoleFade;
   contactShadow.visible = marbleMesh.visible && contactShadowMat.opacity > 0.02;
 
-  // Subtle 3D parallax camera tilt so the board feels like a real physical box inside the phone
-  const targetCamX = state.tiltX * 1.15;
-  const targetCamZ = 1.35 + state.tiltZ * 1.15;
-  camera.position.x += (targetCamX - camera.position.x) * 0.08;
-  camera.position.z += (targetCamZ - camera.position.z) * 0.08;
-  camera.position.y = baseCamY;
-  camera.lookAt(0, -0.2, 0);
+  // Exaggerated off-axis 3D box parallax (outer wooden frame stays 100% locked to screen edges!)
+  const targetEyeX = -state.tiltX * 8.2;
+  const targetEyeZ = -state.tiltZ * 8.2;
+  smoothEyeX += (targetEyeX - smoothEyeX) * 0.14;
+  smoothEyeZ += (targetEyeZ - smoothEyeZ) * 0.14;
+  updateOffAxisCamera(smoothEyeX, smoothEyeZ);
 
   // Subtle pulse on brass goal ring
   if (goalRingMesh) {
@@ -887,12 +963,11 @@ function animate(now) {
     goalRingMesh.scale.set(s, s, 1);
   }
 
-  // Update timer HUD
   if (state.phase === 'playing') {
     timerEl.textContent = `${state.elapsed.toFixed(1)}s`;
   }
 
-  updateRoomLighting(now);
+  updateDynamicLighting(now);
   renderer.render(scene, camera);
 }
 
