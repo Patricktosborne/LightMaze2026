@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { BOARD, LEVELS } from './levels.js';
-import { createWoodTextures, createContactShadowTexture } from './textures.js';
+import { createWoodTextures, createContactShadowTexture, createWallAOTexture } from './textures.js';
 import { SoundEngine } from './audio.js';
 import { RoomLightSensor } from './roomLight.js';
 
@@ -56,9 +56,9 @@ const renderer = new THREE.WebGLRenderer({
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.VSMShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.15;
+renderer.toneMappingExposure = 0.86;
 container.appendChild(renderer.domElement);
 
 // Scene & Off-Axis Camera (strictly top-down orientation -> NEVER rotates compared to screen)
@@ -159,34 +159,34 @@ let liveEnvRT = null;
 scene.environment = studioEnvRT.texture;
 
 // Lights
-const hemiLight = new THREE.HemisphereLight(0xfff5e8, 0x4a2f1a, 0.62);
+const hemiLight = new THREE.HemisphereLight(0xffe8cc, 0x2a180c, 0.28);
 scene.add(hemiLight);
 
-const keyLight = new THREE.DirectionalLight(0xfff4e2, 2.6);
+const keyLight = new THREE.DirectionalLight(0xfff0dd, 1.35);
 keyLight.position.set(-5.5, 14, -6.5);
 keyLight.castShadow = true;
-const shadowRes = isMobile ? 1024 : 2048;
-keyLight.shadow.mapSize.set(shadowRes, shadowRes);
-keyLight.shadow.camera.near = 2;
-keyLight.shadow.camera.far = 42;
+keyLight.shadow.mapSize.set(512, 512);
+keyLight.shadow.camera.near = 4;
+keyLight.shadow.camera.far = 34;
 keyLight.shadow.camera.left = -8.5;
 keyLight.shadow.camera.right = 8.5;
 keyLight.shadow.camera.top = 14.5;
 keyLight.shadow.camera.bottom = -14.5;
-keyLight.shadow.bias = -0.0005;
-keyLight.shadow.normalBias = 0.028;
-keyLight.shadow.radius = 3.0;
+keyLight.shadow.bias = -0.0002;
+keyLight.shadow.normalBias = 0.015;
+keyLight.shadow.radius = 6.5;
+keyLight.shadow.blurSamples = 14;
 scene.add(keyLight);
 
-const fillLight = new THREE.DirectionalLight(0xcfe4ff, 0.65);
+const fillLight = new THREE.DirectionalLight(0xcfe4ff, 0.18);
 fillLight.position.set(8, 9, 7);
 scene.add(fillLight);
 
-// Procedural PBR Wood Materials
+// Procedural PBR Wood Materials (darker wood grain = lower roughness -> sharper live HDRI reflections!)
 const deckWood = createWoodTextures({
-  baseColor: [216, 174, 122],
-  grainColor: [176, 128, 76],
-  darkRing: [132, 88, 46],
+  baseColor: [204, 160, 110],
+  grainColor: [152, 104, 56],
+  darkRing: [96, 58, 26],
   size: 512,
   grainScaleX: 16,
   grainScaleY: 2.2,
@@ -199,19 +199,20 @@ deckWood.roughnessMap.repeat.set(0.14, 0.14);
 const deckMaterial = new THREE.MeshPhysicalMaterial({
   map: deckWood.map,
   bumpMap: deckWood.bumpMap,
-  bumpScale: 0.022,
+  bumpScale: 0.025,
   roughnessMap: deckWood.roughnessMap,
-  roughness: 0.46,
-  metalness: 0.03,
-  clearcoat: 0.58,
-  clearcoatRoughness: 0.2,
-  envMapIntensity: 1.2,
+  roughness: 1.0,
+  metalness: 0.04,
+  clearcoat: 0.25,
+  clearcoatRoughnessMap: deckWood.roughnessMap,
+  clearcoatRoughness: 0.85,
+  envMapIntensity: 1.65,
 });
 
 const walnutWood = createWoodTextures({
-  baseColor: [118, 72, 38],
-  grainColor: [82, 46, 22],
-  darkRing: [54, 28, 12],
+  baseColor: [112, 68, 34],
+  grainColor: [74, 40, 18],
+  darkRing: [44, 22, 10],
   size: 512,
   grainScaleX: 14,
   grainScaleY: 3.0,
@@ -221,14 +222,75 @@ const walnutWood = createWoodTextures({
 const wallMaterial = new THREE.MeshPhysicalMaterial({
   map: walnutWood.map,
   bumpMap: walnutWood.bumpMap,
-  bumpScale: 0.026,
+  bumpScale: 0.028,
   roughnessMap: walnutWood.roughnessMap,
-  roughness: 0.44,
+  roughness: 1.0,
   metalness: 0.04,
-  clearcoat: 0.48,
-  clearcoatRoughness: 0.24,
-  envMapIntensity: 1.1,
+  clearcoat: 0.25,
+  clearcoatRoughnessMap: walnutWood.roughnessMap,
+  clearcoatRoughness: 0.85,
+  envMapIntensity: 1.45,
+  vertexColors: true,
 });
+
+// Ambient Occlusion material for wall-to-deck & frame-to-deck crevices
+const wallAOMaterial = new THREE.MeshBasicMaterial({
+  map: createWallAOTexture(),
+  transparent: true,
+  depthWrite: false,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+});
+
+/**
+ * Adds baked vertical Ambient Occlusion via vertex colors to wall/frame boxes
+ * so the bottom crevice meeting the wooden deck is naturally darkened.
+ */
+function applyVerticalAO(geo, bottomShade = 0.52) {
+  const pos = geo.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const shade = pos.getY(i) < 0 ? bottomShade : 1.0;
+    colors[i * 3] = shade;
+    colors[i * 3 + 1] = shade;
+    colors[i * 3 + 2] = shade;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geo;
+}
+
+/**
+ * Adds soft floor Ambient Occlusion strips around all 4 sides of a rectangular wall.
+ */
+function addWallFloorAO(parent, cx, cz, w, d, aoSpread = 0.38) {
+  const y = 0.004;
+  // +X side (U=0 at wall, U=1 outward)
+  const rightStrip = new THREE.Mesh(new THREE.PlaneGeometry(aoSpread, d + aoSpread * 0.6), wallAOMaterial);
+  rightStrip.rotation.x = -Math.PI / 2;
+  rightStrip.position.set(cx + w / 2 + aoSpread / 2, y, cz);
+  parent.add(rightStrip);
+
+  // -X side
+  const leftStrip = new THREE.Mesh(new THREE.PlaneGeometry(aoSpread, d + aoSpread * 0.6), wallAOMaterial);
+  leftStrip.rotation.x = -Math.PI / 2;
+  leftStrip.rotation.z = Math.PI;
+  leftStrip.position.set(cx - w / 2 - aoSpread / 2, y, cz);
+  parent.add(leftStrip);
+
+  // +Z side
+  const botStrip = new THREE.Mesh(new THREE.PlaneGeometry(aoSpread, w + aoSpread * 0.6), wallAOMaterial);
+  botStrip.rotation.x = -Math.PI / 2;
+  botStrip.rotation.z = -Math.PI / 2;
+  botStrip.position.set(cx, y, cz + d / 2 + aoSpread / 2);
+  parent.add(botStrip);
+
+  // -Z side
+  const topStrip = new THREE.Mesh(new THREE.PlaneGeometry(aoSpread, w + aoSpread * 0.6), wallAOMaterial);
+  topStrip.rotation.x = -Math.PI / 2;
+  topStrip.rotation.z = Math.PI / 2;
+  topStrip.position.set(cx, y, cz - d / 2 - aoSpread / 2);
+  parent.add(topStrip);
+}
 
 const holeInteriorMaterial = new THREE.MeshStandardMaterial({
   color: 0x26160b,
@@ -300,7 +362,7 @@ function buildOuterFrame() {
   const totalH = fh + BOARD.thickness;
 
   // Top & Bottom rails
-  const tbGeo = new THREE.BoxGeometry(BOARD.width + fw * 2, totalH, fw);
+  const tbGeo = applyVerticalAO(new THREE.BoxGeometry(BOARD.width + fw * 2, totalH, fw), 0.5);
   const topRail = new THREE.Mesh(tbGeo, wallMaterial);
   topRail.position.set(0, baseY + totalH / 2, -(hh + fw / 2));
   topRail.castShadow = true;
@@ -314,7 +376,7 @@ function buildOuterFrame() {
   frameGroup.add(botRail);
 
   // Left & Right rails
-  const lrGeo = new THREE.BoxGeometry(fw, totalH, activeHeight);
+  const lrGeo = applyVerticalAO(new THREE.BoxGeometry(fw, totalH, activeHeight), 0.5);
   const leftRail = new THREE.Mesh(lrGeo, wallMaterial);
   leftRail.position.set(-(hw + fw / 2), baseY + totalH / 2, 0);
   leftRail.castShadow = true;
@@ -326,6 +388,32 @@ function buildOuterFrame() {
   rightRail.castShadow = true;
   rightRail.receiveShadow = true;
   frameGroup.add(rightRail);
+
+  // Inner perimeter Ambient Occlusion along all 4 outer wooden rails
+  const frameAO = 0.55;
+  const aoY = 0.004;
+  const topAO = new THREE.Mesh(new THREE.PlaneGeometry(frameAO, BOARD.width), wallAOMaterial);
+  topAO.rotation.x = -Math.PI / 2;
+  topAO.rotation.z = -Math.PI / 2;
+  topAO.position.set(0, aoY, -hh + frameAO / 2);
+  frameGroup.add(topAO);
+
+  const botAO = new THREE.Mesh(new THREE.PlaneGeometry(frameAO, BOARD.width), wallAOMaterial);
+  botAO.rotation.x = -Math.PI / 2;
+  botAO.rotation.z = Math.PI / 2;
+  botAO.position.set(0, aoY, hh - frameAO / 2);
+  frameGroup.add(botAO);
+
+  const leftAO = new THREE.Mesh(new THREE.PlaneGeometry(frameAO, activeHeight), wallAOMaterial);
+  leftAO.rotation.x = -Math.PI / 2;
+  leftAO.position.set(-hw + frameAO / 2, aoY, 0);
+  frameGroup.add(leftAO);
+
+  const rightAO = new THREE.Mesh(new THREE.PlaneGeometry(frameAO, activeHeight), wallAOMaterial);
+  rightAO.rotation.x = -Math.PI / 2;
+  rightAO.rotation.z = Math.PI;
+  rightAO.position.set(hw - frameAO / 2, aoY, 0);
+  frameGroup.add(rightAO);
 
   // Dark recessed cavity beneath the board so holes look genuinely deep
   const cavity = new THREE.Mesh(
@@ -411,15 +499,17 @@ function loadLevel(index) {
     levelGroup.add(rim);
   }
 
-  // 3. Wooden Maze Walls (taller walls make 3D tilt parallax & shadows pop!)
+  // 3. Wooden Maze Walls with vertical vertex AO + floor crevice AO skirts
   const wallH = BOARD.wallHeight + 0.14;
   for (const w of activeLevel.walls) {
-    const geo = new THREE.BoxGeometry(w.w, wallH, w.d);
+    const geo = applyVerticalAO(new THREE.BoxGeometry(w.w, wallH, w.d), 0.54);
     const mesh = new THREE.Mesh(geo, wallMaterial);
     mesh.position.set(w.x, wallH / 2, w.z);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     levelGroup.add(mesh);
+
+    addWallFloorAO(levelGroup, w.x, w.z, w.w, w.d, 0.36);
   }
 
   // 4. Start Corner Inlay Ring
@@ -801,10 +891,10 @@ function updateDynamicLighting(nowMs) {
       scene.environment = liveEnvRT.texture;
     }
 
-    // Scale IBL intensity directly with measured room brightness
-    scene.environmentIntensity = THREE.MathUtils.clamp(0.55 + baseBright * 1.15, 0.45, 1.85);
+    // Scale IBL intensity conservatively so wood never blows out and color temp reads clearly
+    scene.environmentIntensity = THREE.MathUtils.clamp(0.42 + baseBright * 0.68, 0.35, 1.15);
   } else {
-    scene.environmentIntensity = 1.0;
+    scene.environmentIntensity = 0.85;
     lightDot.style.background = '#e8c494';
     lightDot.style.boxShadow = '0 0 6px rgba(232, 196, 148, 0.5)';
   }
@@ -819,15 +909,15 @@ function updateDynamicLighting(nowMs) {
   keyLight.position.z += (targetLightZ - keyLight.position.z) * 0.14;
   keyLight.position.y += (targetLightY - keyLight.position.y) * 0.14;
 
-  // Let the live HDRI carry most of the ambient illumination when camera is active
+  // Calibrated direct & ambient intensities so room color temperature and soft shadows shine
   if (roomLight.active) {
-    keyLight.intensity = 0.85 + peakBright * 1.85;
-    hemiLight.intensity = 0.18 + baseBright * 0.32;
-    fillLight.intensity = 0.12 + baseBright * 0.2;
+    keyLight.intensity = 0.48 + peakBright * 0.92;
+    hemiLight.intensity = 0.08 + baseBright * 0.16;
+    fillLight.intensity = 0.05 + baseBright * 0.10;
   } else {
-    keyLight.intensity = 2.4;
-    hemiLight.intensity = 0.62;
-    fillLight.intensity = 0.55;
+    keyLight.intensity = 1.35;
+    hemiLight.intensity = 0.28;
+    fillLight.intensity = 0.18;
   }
 
   fillLight.position.set(-keyLight.position.x * 0.7, 10.5, -keyLight.position.z * 0.7);
