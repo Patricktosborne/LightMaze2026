@@ -173,3 +173,107 @@ export function createWallAOTexture() {
   tex.needsUpdate = true;
   return tex;
 }
+
+/**
+ * Generates procedural brushed aluminum PBR maps + a grain overlay canvas
+ * used to turn the live blurred camera feed into a rough brushed-metal mirror.
+ */
+export function createBrushedAluminumTextures(size = 512) {
+  const fallbackCanvas = document.createElement('canvas');
+  const bumpCanvas = document.createElement('canvas');
+  const roughCanvas = document.createElement('canvas');
+  const grainCanvas = document.createElement('canvas');
+
+  fallbackCanvas.width = bumpCanvas.width = roughCanvas.width = size;
+  fallbackCanvas.height = bumpCanvas.height = roughCanvas.height = size;
+  grainCanvas.width = 192;
+  grainCanvas.height = 256;
+
+  const fCtx = fallbackCanvas.getContext('2d');
+  const bCtx = bumpCanvas.getContext('2d');
+  const rCtx = roughCanvas.getContext('2d');
+  const gCtx = grainCanvas.getContext('2d');
+
+  // Fallback brushed silver base
+  const grad = fCtx.createLinearGradient(0, 0, size, size);
+  grad.addColorStop(0, '#c8d0d8');
+  grad.addColorStop(0.5, '#aeb8c2');
+  grad.addColorStop(1, '#8d98a4');
+  fCtx.fillStyle = grad;
+  fCtx.fillRect(0, 0, size, size);
+
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Base satin aluminum roughness (~0.26 = 66/255)
+  rCtx.fillStyle = 'rgb(68, 68, 68)';
+  rCtx.fillRect(0, 0, size, size);
+
+  // Neutral mid-gray for overlay grain canvas
+  gCtx.fillStyle = 'rgb(128, 128, 128)';
+  gCtx.fillRect(0, 0, grainCanvas.width, grainCanvas.height);
+
+  // Fine horizontal machined brushed streaks
+  for (let y = 0; y < size; y++) {
+    const rowJitter = (hash2D(y * 0.73, 4.1) - 0.5) * 28;
+    const fine = (hash2D(y * 3.1, 11.7) - 0.5) * 18;
+    const delta = rowJitter + fine;
+
+    // Fallback metallic sheen
+    const fVal = Math.min(255, Math.max(0, 185 + delta));
+    fCtx.fillStyle = `rgba(${fVal}, ${fVal + 3}, ${fVal + 8}, 0.22)`;
+    fCtx.fillRect(0, y, size, 1);
+
+    // Bump micro-grooves
+    const bVal = Math.min(255, Math.max(0, 128 + delta * 1.6));
+    bCtx.fillStyle = `rgb(${bVal}, ${bVal}, ${bVal})`;
+    bCtx.fillRect(0, y, size, 1);
+
+    // Roughness streaks (0.16 to 0.36)
+    const rVal = Math.min(105, Math.max(38, 68 - delta * 0.9));
+    rCtx.fillStyle = `rgb(${rVal}, ${rVal}, ${rVal})`;
+    rCtx.fillRect(0, y, size, 1);
+  }
+
+  // Add subtle broken micro-scratches for realistic brushed aluminum texture
+  for (let i = 0; i < 900; i++) {
+    const x = hash2D(i, 1.3) * size;
+    const y = hash2D(i, 5.7) * size;
+    const len = 35 + hash2D(i, 9.2) * 140;
+    const bright = hash2D(i, 13.4) > 0.5;
+    bCtx.fillStyle = bright ? 'rgba(210,210,210,0.22)' : 'rgba(55,55,55,0.22)';
+    bCtx.fillRect(x, y, len, 1);
+    rCtx.fillStyle = bright ? 'rgba(42,42,42,0.35)' : 'rgba(98,98,98,0.35)';
+    rCtx.fillRect(x, y, len, 1);
+  }
+
+  // Build brushed grain overlay for the live mirror canvas
+  for (let y = 0; y < grainCanvas.height; y++) {
+    const d = (hash2D(y * 1.9, 8.3) - 0.5) * 46;
+    const v = Math.min(255, Math.max(0, 128 + d));
+    gCtx.fillStyle = `rgb(${v}, ${v}, ${v})`;
+    gCtx.fillRect(0, y, grainCanvas.width, 1);
+  }
+  for (let i = 0; i < 320; i++) {
+    const x = hash2D(i, 2.7) * grainCanvas.width;
+    const y = hash2D(i, 6.1) * grainCanvas.height;
+    const len = 24 + hash2D(i, 10.4) * 70;
+    const bright = hash2D(i, 14.2) > 0.5;
+    gCtx.fillStyle = bright ? 'rgba(215,222,230,0.24)' : 'rgba(62,68,75,0.24)';
+    gCtx.fillRect(x, y, len, 1);
+  }
+
+  const fallbackMap = new THREE.CanvasTexture(fallbackCanvas);
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+
+  fallbackMap.colorSpace = THREE.SRGBColorSpace;
+  for (const tex of [fallbackMap, bumpMap, roughnessMap]) {
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = 8;
+    tex.needsUpdate = true;
+  }
+
+  return { fallbackMap, bumpMap, roughnessMap, grainCanvas };
+}

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { BOARD, LEVELS } from './levels.js';
-import { createWoodTextures, createContactShadowTexture, createWallAOTexture } from './textures.js';
+import { createWoodTextures, createContactShadowTexture, createWallAOTexture, createBrushedAluminumTextures } from './textures.js';
 import { SoundEngine } from './audio.js';
 import { RoomLightSensor } from './roomLight.js';
 
@@ -182,32 +182,31 @@ const fillLight = new THREE.DirectionalLight(0xcfe4ff, 0.18);
 fillLight.position.set(8, 9, 7);
 scene.add(fillLight);
 
-// Procedural PBR Wood Materials (darker wood grain = lower roughness -> sharper live HDRI reflections!)
-const deckWood = createWoodTextures({
-  baseColor: [204, 160, 110],
-  grainColor: [152, 104, 56],
-  darkRing: [96, 58, 26],
-  size: 512,
-  grainScaleX: 16,
-  grainScaleY: 2.2,
-  seed: 2.1,
-});
-deckWood.map.repeat.set(0.14, 0.14);
-deckWood.bumpMap.repeat.set(0.14, 0.14);
-deckWood.roughnessMap.repeat.set(0.14, 0.14);
+// Brushed Aluminum Rough Metallic Mirror Board (live blurred camera reflection + brushed grain)
+const brushedAluminum = createBrushedAluminumTextures(512);
+brushedAluminum.fallbackMap.repeat.set(0.14, 0.14);
+brushedAluminum.bumpMap.repeat.set(0.18, 0.18);
+brushedAluminum.roughnessMap.repeat.set(0.18, 0.18);
+roomLight.setGrainOverlay(brushedAluminum.grainCanvas);
 
 const deckMaterial = new THREE.MeshPhysicalMaterial({
-  map: deckWood.map,
-  bumpMap: deckWood.bumpMap,
-  bumpScale: 0.025,
-  roughnessMap: deckWood.roughnessMap,
+  map: brushedAluminum.fallbackMap,
+  bumpMap: brushedAluminum.bumpMap,
+  bumpScale: 0.016,
+  roughnessMap: brushedAluminum.roughnessMap,
   roughness: 1.0,
-  metalness: 0.04,
-  clearcoat: 0.25,
-  clearcoatRoughnessMap: deckWood.roughnessMap,
-  clearcoatRoughness: 0.85,
-  envMapIntensity: 1.65,
+  metalness: 0.42,
+  clearcoat: 0.42,
+  clearcoatRoughnessMap: brushedAluminum.roughnessMap,
+  clearcoatRoughness: 0.72,
+  envMapIntensity: 1.45,
 });
+
+function syncMirrorUVs(tiltX = 0, tiltZ = 0) {
+  roomLight.mirrorTexture.repeat.set(1 / BOARD.width, 1 / activeHeight);
+  roomLight.mirrorTexture.offset.set(0.5 - tiltX * 0.06, 0.5 + tiltZ * 0.06);
+}
+syncMirrorUVs(0, 0);
 
 const walnutWood = createWoodTextures({
   baseColor: [112, 68, 34],
@@ -293,9 +292,9 @@ function addWallFloorAO(parent, cx, cz, w, d, aoSpread = 0.38) {
 }
 
 const holeInteriorMaterial = new THREE.MeshStandardMaterial({
-  color: 0x26160b,
-  roughness: 0.9,
-  metalness: 0.0,
+  color: 0x1b1e22,
+  roughness: 0.55,
+  metalness: 0.5,
 });
 
 const brassMaterial = new THREE.MeshPhysicalMaterial({
@@ -558,6 +557,7 @@ window.addEventListener('resize', () => {
     loadLevel(currentLevelIndex);
     state.z = (state.z / prevScaleZ) * scaleZ;
   }
+  syncMirrorUVs(state.tiltX, state.tiltZ);
   updateOffAxisCamera(smoothEyeX, smoothEyeZ);
 });
 
@@ -867,6 +867,11 @@ function updateDynamicLighting(nowMs) {
 
   if (roomLight.active) {
     const hdriUpdated = roomLight.update(nowMs);
+    syncMirrorUVs(state.tiltX, state.tiltZ);
+    if (deckMaterial.map !== roomLight.mirrorTexture) {
+      deckMaterial.map = roomLight.mirrorTexture;
+      deckMaterial.needsUpdate = true;
+    }
 
     baseLightX = roomLight.dirX * 11.5;
     baseLightZ = roomLight.dirY * 12.5;
@@ -1012,6 +1017,8 @@ camBtn.addEventListener('click', async () => {
   if (roomLight.active) {
     roomLight.stop();
     scene.environment = studioEnvRT.texture;
+    deckMaterial.map = brushedAluminum.fallbackMap;
+    deckMaterial.needsUpdate = true;
     keyLight.color.setHex(0xfff4e2);
     hemiLight.color.setHex(0xfff5e8);
     fillLight.color.setHex(0xcfe4ff);

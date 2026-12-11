@@ -45,6 +45,31 @@ export class RoomLightSensor {
     this.envTexture.minFilter = THREE.LinearFilter;
     this.envTexture.generateMipmaps = false;
 
+    // Live blurred brushed-aluminum mirror reflection canvases (100% iOS Safari compatible)
+    this.blurCanvas = document.createElement('canvas');
+    this.blurCanvas.width = 24;
+    this.blurCanvas.height = 36;
+    this.blurCtx = this.blurCanvas.getContext('2d');
+    this.blurCtx.imageSmoothingEnabled = true;
+
+    this.mirrorCanvas = document.createElement('canvas');
+    this.mirrorCanvas.width = 192;
+    this.mirrorCanvas.height = 256;
+    this.mirrorCtx = this.mirrorCanvas.getContext('2d');
+    this.mirrorCtx.imageSmoothingEnabled = true;
+    this.mirrorCtx.imageSmoothingQuality = 'high';
+    this.mirrorCtx.fillStyle = '#aeb8c2';
+    this.mirrorCtx.fillRect(0, 0, 192, 256);
+
+    this.mirrorTexture = new THREE.CanvasTexture(this.mirrorCanvas);
+    this.mirrorTexture.colorSpace = THREE.SRGBColorSpace;
+    this.mirrorTexture.wrapS = THREE.ClampToEdgeWrapping;
+    this.mirrorTexture.wrapT = THREE.ClampToEdgeWrapping;
+    this.mirrorTexture.anisotropy = 8;
+
+    this.grainOverlay = null;
+    this.lastMirrorTime = 0;
+
     // Physically matched lighting outputs
     this.ambientColor = new THREE.Color(0xffe8cc);
     this.keyColor = new THREE.Color(0xfff0dd);
@@ -115,6 +140,60 @@ export class RoomLightSensor {
     return new THREE.Color(tr / peak, tg / peak, tb / peak);
   }
 
+  setGrainOverlay(grainCanvas) {
+    this.grainOverlay = grainCanvas;
+  }
+
+  /**
+   * Updates the live blurred brushed-aluminum mirror texture (~20 FPS).
+   * Uses a tiny downscale + high-quality upscale with slight horizontal stretch
+   * to emulate anisotropic brushed aluminum reflections smoothly on iPhone.
+   */
+  updateMirror(nowMs) {
+    if (!this.active || this.video.readyState < 2 || this.video.videoWidth === 0) return false;
+    if (nowMs - this.lastMirrorTime < 48) return false;
+    this.lastMirrorTime = nowMs;
+
+    const bw = this.blurCanvas.width;
+    const bh = this.blurCanvas.height;
+    const mw = this.mirrorCanvas.width;
+    const mh = this.mirrorCanvas.height;
+
+    // 1. Downscale mirrored camera frame into tiny blur buffer (overscanned 18% for tilt-glide room)
+    this.blurCtx.save();
+    this.blurCtx.translate(bw, 0);
+    this.blurCtx.scale(-1, 1);
+    this.blurCtx.drawImage(this.video, -bw * 0.09, -bh * 0.09, bw * 1.18, bh * 1.18);
+    this.blurCtx.restore();
+
+    // 2. Upscale smoothly onto mirrorCanvas with subtle temporal blending for liquid-smooth blur
+    const ctx = this.mirrorCtx;
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 0.55;
+    ctx.drawImage(this.blurCanvas, 0, 0, mw, mh);
+
+    // Subtle horizontal anisotropic brushed smear (shifts +-3px horizontally)
+    ctx.globalAlpha = 0.22;
+    ctx.drawImage(this.blurCanvas, -4, 0, mw + 8, mh);
+
+    // Cool metallic aluminum tint so reflections feel unmistakably like satin metal
+    ctx.globalAlpha = 0.26;
+    ctx.fillStyle = '#c4ccd4';
+    ctx.fillRect(0, 0, mw, mh);
+
+    // Brushed aluminum micro-grain streaks overlaid directly into the reflection
+    if (this.grainOverlay) {
+      ctx.globalCompositeOperation = 'overlay';
+      ctx.globalAlpha = 0.58;
+      ctx.drawImage(this.grainOverlay, 0, 0, mw, mh);
+    }
+    ctx.restore();
+
+    this.mirrorTexture.needsUpdate = true;
+    return true;
+  }
+
   update(nowMs) {
     if (!this.active) return false;
 
@@ -122,6 +201,8 @@ export class RoomLightSensor {
       this.video.play().catch(() => {});
     }
     if (this.video.readyState < 2 || this.video.videoWidth === 0) return false;
+
+    this.updateMirror(nowMs);
 
     if (nowMs - this.lastUpdateTime < 100) return false;
     this.lastUpdateTime = nowMs;
