@@ -1,0 +1,18 @@
+{
+  "name": "Wooden Labyrinth 3D",
+  "short_name": "Labyrinth",
+  "description": "Photorealistic 3D wooden marble maze with iPhone tilt controls and live room-light reflection.",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#16100c",
+  "theme_color": "#16100c",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
