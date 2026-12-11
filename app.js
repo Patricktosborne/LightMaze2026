@@ -201,10 +201,11 @@ const deckMaterial = new THREE.MeshPhysicalMaterial({
   bumpMap: deckWood.bumpMap,
   bumpScale: 0.022,
   roughnessMap: deckWood.roughnessMap,
-  roughness: 0.48,
+  roughness: 0.46,
   metalness: 0.03,
   clearcoat: 0.58,
-  clearcoatRoughness: 0.22,
+  clearcoatRoughness: 0.2,
+  envMapIntensity: 1.2,
 });
 
 const walnutWood = createWoodTextures({
@@ -222,10 +223,11 @@ const wallMaterial = new THREE.MeshPhysicalMaterial({
   bumpMap: walnutWood.bumpMap,
   bumpScale: 0.026,
   roughnessMap: walnutWood.roughnessMap,
-  roughness: 0.46,
+  roughness: 0.44,
   metalness: 0.04,
-  clearcoat: 0.45,
-  clearcoatRoughness: 0.26,
+  clearcoat: 0.48,
+  clearcoatRoughness: 0.24,
+  envMapIntensity: 1.1,
 });
 
 const holeInteriorMaterial = new THREE.MeshStandardMaterial({
@@ -766,64 +768,73 @@ function stepPhysics(dt) {
   }
 }
 
-// Continuous Room Lighting + Exaggerated Tilt Light Swing
+// Continuous Live Camera HDRI + Physically Matched Lighting
 function updateDynamicLighting(nowMs) {
   let baseLightX = -4.5;
   let baseLightZ = -5.5;
-  let baseBright = 0.85;
+  let baseBright = 0.7;
+  let peakBright = 0.85;
 
   if (roomLight.active) {
-    const envUpdated = roomLight.update(nowMs);
+    const hdriUpdated = roomLight.update(nowMs);
 
-    baseLightX = roomLight.dirX * 11.0;
-    baseLightZ = roomLight.dirY * 12.0;
+    baseLightX = roomLight.dirX * 11.5;
+    baseLightZ = roomLight.dirY * 12.5;
     baseBright = roomLight.brightness;
+    peakBright = roomLight.peakLuminance;
 
-    // Continuously apply live room warmth/coolness and brightness
-    keyLight.color.copy(roomLight.color);
-    hemiLight.color.copy(roomLight.color);
+    // Match direct shadow light to the camera's brightest light source color,
+    // and ambient fill to the overall room color
+    keyLight.color.copy(roomLight.keyColor);
+    hemiLight.color.copy(roomLight.ambientColor);
+    fillLight.color.copy(roomLight.ambientColor);
 
-    // Subtle complementary fill tint
-    fillLight.color.copy(roomLight.color).offsetHSL(0.06, -0.1, 0.05);
-
-    const cssColor = `#${roomLight.color.getHexString()}`;
+    const cssColor = `#${roomLight.keyColor.getHexString()}`;
     lightDot.style.background = cssColor;
     lightDot.style.boxShadow = `0 0 10px ${cssColor}`;
 
-    // Continuously refresh chrome marble's live room reflection
-    if (envUpdated) {
+    // Rebuild PMREM HDRI cubemap directly from the live Half-Float camera HDRI
+    if (hdriUpdated) {
       const nextRT = pmremGenerator.fromEquirectangular(roomLight.envTexture);
       if (liveEnvRT) liveEnvRT.dispose();
       liveEnvRT = nextRT;
       scene.environment = liveEnvRT.texture;
     }
+
+    // Scale IBL intensity directly with measured room brightness
+    scene.environmentIntensity = THREE.MathUtils.clamp(0.55 + baseBright * 1.15, 0.45, 1.85);
   } else {
+    scene.environmentIntensity = 1.0;
     lightDot.style.background = '#e8c494';
     lightDot.style.boxShadow = '0 0 6px rgba(232, 196, 148, 0.5)';
   }
 
-  // Exaggerate light direction & shadow swing based on phone tilt!
-  // Tilting the board swings the overhead room light strongly relative to the board surface.
-  const tiltMag = Math.min(1.2, Math.hypot(state.tiltX, state.tiltZ));
-  const targetLightX = baseLightX - state.tiltX * 16.0;
-  const targetLightZ = baseLightZ - state.tiltZ * 17.0;
-  const targetLightY = Math.max(8.5, 14.5 + baseBright * 2.5 - tiltMag * 4.5);
+  // Physically grounded tilt light shift (room light stays fixed in world space as you tilt the phone)
+  const tiltMag = Math.min(1.0, Math.hypot(state.tiltX, state.tiltZ));
+  const targetLightX = baseLightX - state.tiltX * 5.8;
+  const targetLightZ = baseLightZ - state.tiltZ * 5.8;
+  const targetLightY = Math.max(11.0, 15.5 + peakBright * 2.0 - tiltMag * 1.8);
 
   keyLight.position.x += (targetLightX - keyLight.position.x) * 0.14;
   keyLight.position.z += (targetLightZ - keyLight.position.z) * 0.14;
   keyLight.position.y += (targetLightY - keyLight.position.y) * 0.14;
 
-  // Dynamic intensity & grazing specular contrast as tilt increases
-  keyLight.intensity = (1.55 + baseBright * 1.45) * (1.0 + tiltMag * 0.22);
-  hemiLight.intensity = 0.45 + baseBright * 0.42;
+  // Let the live HDRI carry most of the ambient illumination when camera is active
+  if (roomLight.active) {
+    keyLight.intensity = 0.85 + peakBright * 1.85;
+    hemiLight.intensity = 0.18 + baseBright * 0.32;
+    fillLight.intensity = 0.12 + baseBright * 0.2;
+  } else {
+    keyLight.intensity = 2.4;
+    hemiLight.intensity = 0.62;
+    fillLight.intensity = 0.55;
+  }
 
-  // Counter-swing fill light so opposite wall sides shift illumination visibly
-  fillLight.position.set(-keyLight.position.x * 0.75, 9.5, -keyLight.position.z * 0.75);
-  fillLight.intensity = 0.42 + tiltMag * 0.35;
+  fillLight.position.set(-keyLight.position.x * 0.7, 10.5, -keyLight.position.z * 0.7);
 
-  // Rotate environment reflection map with tilt so chrome marble & satin wood reflections visibly glide!
+  // Rotate live HDRI smoothly by the physical tilt angle so reflections match the tilted board
   if (scene.environmentRotation) {
-    scene.environmentRotation.set(state.tiltZ * 0.85, 0, -state.tiltX * 0.85);
+    scene.environmentRotation.set(state.tiltZ * 0.38, 0, -state.tiltX * 0.38);
   }
 }
 
@@ -950,9 +961,9 @@ function animate(now) {
   contactShadowMat.opacity = 0.8 * Math.max(0, 1 - heightAboveBoard * 0.28) * inHoleFade;
   contactShadow.visible = marbleMesh.visible && contactShadowMat.opacity > 0.02;
 
-  // Exaggerated off-axis 3D box parallax (outer wooden frame stays 100% locked to screen edges!)
-  const targetEyeX = -state.tiltX * 8.2;
-  const targetEyeZ = -state.tiltZ * 8.2;
+  // Accurate off-axis 3D box parallax (outer wooden frame stays 100% locked to screen edges)
+  const targetEyeX = -state.tiltX * 3.1;
+  const targetEyeZ = -state.tiltZ * 3.1;
   smoothEyeX += (targetEyeX - smoothEyeX) * 0.14;
   smoothEyeZ += (targetEyeZ - smoothEyeZ) * 0.14;
   updateOffAxisCamera(smoothEyeX, smoothEyeZ);

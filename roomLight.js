@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 
 /**
- * Continuously samples the front-facing camera to estimate:
- *  - Vivid room color temperature (warm/cool RGB tint)
- *  - Ambient brightness
- *  - Dominant light direction (centroid of brightest pixels)
- *  - A live equirectangular reflection texture for the chrome marble
+ * Turns the live front-facing camera feed into a true Half-Float HDRI
+ * (Equirectangular Reflection Map) and extracts physically matched light metrics:
+ *  - Dominant light source color & 2D direction (from the brightest pixels)
+ *  - Ambient room color & overall brightness
+ *  - Live Half-Float HDRI DataTexture with inverse tone-mapping for bright lamps/windows
  */
 export class RoomLightSensor {
   constructor(videoEl) {
@@ -13,31 +13,50 @@ export class RoomLightSensor {
     this.stream = null;
     this.active = false;
 
-    // Tiny sampling canvas for fast CPU pixel analysis
-    this.sampleW = 32;
-    this.sampleH = 24;
-    this.sampleCanvas = document.createElement('canvas');
-    this.sampleCanvas.width = this.sampleW;
-    this.sampleCanvas.height = this.sampleH;
-    this.sampleCtx = this.sampleCanvas.getContext('2d', { willReadFrequently: true });
+    // Equirectangular HDRI resolution (128x64 = 8,192 pixels -> ~0.3ms per update on iPhone)
+    this.envW = 128;
+    this.envH = 64;
+    this.camCanvas = document.createElement('canvas');
+    this.camCanvas.width = this.envW;
+    this.camCanvas.height = this.envH / 2; // Upper hemisphere (128x32)
+    this.camCtx = this.camCanvas.getContext('2d', { willReadFrequently: true });
 
-    // Smoothed equirectangular canvas for chrome marble environment map
-    this.envCanvas = document.createElement('canvas');
-    this.envCanvas.width = 128;
-    this.envCanvas.height = 64;
-    this.envCtx = this.envCanvas.getContext('2d');
-    this.envTexture = new THREE.CanvasTexture(this.envCanvas);
+    // Smoothed linear HDR float buffer + Half-Float GPU DataTexture
+    const pixelCount = this.envW * this.envH;
+    this.hdrFloat = new Float32Array(pixelCount * 4);
+    this.hdrHalf = new Uint16Array(pixelCount * 4);
+
+    // Initialize with a neutral warm studio fallback so first frame is clean
+    for (let i = 0; i < pixelCount; i++) {
+      const idx = i * 4;
+      this.hdrFloat[idx] = 0.25;
+      this.hdrFloat[idx + 1] = 0.21;
+      this.hdrFloat[idx + 2] = 0.17;
+      this.hdrFloat[idx + 3] = 1.0;
+    }
+
+    this.envTexture = new THREE.DataTexture(
+      this.hdrHalf,
+      this.envW,
+      this.envH,
+      THREE.RGBAFormat,
+      THREE.HalfFloatType
+    );
     this.envTexture.mapping = THREE.EquirectangularReflectionMapping;
-    this.envTexture.colorSpace = THREE.SRGBColorSpace;
+    this.envTexture.colorSpace = THREE.LinearSRGBColorSpace;
+    this.envTexture.magFilter = THREE.LinearFilter;
+    this.envTexture.minFilter = THREE.LinearFilter;
+    this.envTexture.generateMipmaps = false;
 
-    // Smoothed output state
-    this.color = new THREE.Color(0xfff4e6);
-    this.brightness = 0.7;
-    this.dirX = -0.35; // -1 (left) to +1 (right)
-    this.dirY = -0.45; // -1 (top) to +1 (bottom)
-    this.lastSampleTime = 0;
-    this.lastEnvTime = 0;
-    this.frameCount = 0;
+    // Physically matched lighting outputs
+    this.ambientColor = new THREE.Color(0xfff4e6);
+    this.keyColor = new THREE.Color(0xfff6ea);
+    this.brightness = 0.65;
+    this.peakLuminance = 0.85;
+    this.dirX = -0.3; // -1 (left) to +1 (right)
+    this.dirY = -0.4; // -1 (top) to +1 (bottom)
+
+    this.lastUpdateTime = 0;
   }
 
   async start() {
@@ -78,109 +97,166 @@ export class RoomLightSensor {
     this.active = false;
   }
 
+  /**
+   * Captures a live camera frame, builds the Half-Float HDRI, and updates
+   * room lighting metrics. Returns true whenever the HDRI texture changed.
+   */
   update(nowMs) {
     if (!this.active) return false;
 
-    // Keep iOS Safari video alive if it ever auto-pauses
+    // Keep iOS Safari video alive if WebKit ever auto-pauses it
     if (this.video.paused && this.stream) {
       this.video.play().catch(() => {});
     }
     if (this.video.readyState < 2 || this.video.videoWidth === 0) return false;
 
-    // Sample room light ~10 times per second
-    if (nowMs - this.lastSampleTime >= 100) {
-      this.lastSampleTime = nowMs;
-      this.frameCount++;
-      this.sampleCtx.drawImage(this.video, 0, 0, this.sampleW, this.sampleH);
-      const data = this.sampleCtx.getImageData(0, 0, this.sampleW, this.sampleH).data;
+    // Update live HDRI & lighting metrics ~10 times per second
+    if (nowMs - this.lastUpdateTime < 100) return false;
+    this.lastUpdateTime = nowMs;
 
-      let sumR = 0, sumG = 0, sumB = 0;
-      let sumLum = 0;
-      let weightSum = 0;
-      let weightedX = 0;
-      let weightedY = 0;
-      const total = this.sampleW * this.sampleH;
+    const w = this.envW;
+    const halfH = this.envH / 2;
 
-      for (let y = 0; y < this.sampleH; y++) {
-        const ny = (y / (this.sampleH - 1)) * 2 - 1; // -1 top .. +1 bottom
-        for (let x = 0; x < this.sampleW; x++) {
-          const i = (y * this.sampleW + x) * 4;
-          const r = data[i] / 255;
-          const g = data[i + 1] / 255;
-          const b = data[i + 2] / 255;
-          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    // Mirror horizontally so left/right in the room matches left/right on screen
+    this.camCtx.save();
+    this.camCtx.translate(w, 0);
+    this.camCtx.scale(-1, 1);
+    this.camCtx.drawImage(this.video, 0, 0, w, halfH);
+    this.camCtx.restore();
 
-          sumR += r;
-          sumG += g;
-          sumB += b;
-          sumLum += lum;
+    const data = this.camCtx.getImageData(0, 0, w, halfH).data;
 
-          // Strongly weight bright light sources (windows, ceiling lamps)
-          const w = lum * lum * lum * lum + 0.0005;
-          // Mirror X because front camera faces the user
-          const nx = -((x / (this.sampleW - 1)) * 2 - 1);
-          weightedX += nx * w;
-          weightedY += ny * w;
-          weightSum += w;
+    let sumR = 0, sumG = 0, sumB = 0;
+    let sumLum = 0;
+    let peakLum = 0;
+    let keyWeightSum = 0;
+    let keyR = 0, keyG = 0, keyB = 0;
+    let weightedX = 0, weightedY = 0;
+
+    const smooth = 0.36; // Temporal smoothing for flicker-free live HDRI
+    const toHalf = THREE.DataUtils.toHalfFloat;
+    const oneHalf = toHalf(1.0);
+
+    // 1. Upper Hemisphere: live camera feed expanded to true Linear HDR
+    for (let y = 0; y < halfH; y++) {
+      const ny = (y / (halfH - 1)) * 2 - 1; // -1 (top) .. +1 (horizon)
+      for (let x = 0; x < w; x++) {
+        const p = (y * w + x) * 4;
+        const sr = data[p] / 255;
+        const sg = data[p + 1] / 255;
+        const sb = data[p + 2] / 255;
+
+        // Approximate sRGB -> Linear
+        const lr = sr * sr;
+        const lg = sg * sg;
+        const lb = sb * sb;
+        const lum = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+        const sLum = 0.299 * sr + 0.587 * sg + 0.114 * sb;
+
+        sumR += sr;
+        sumG += sg;
+        sumB += sb;
+        sumLum += sLum;
+        if (sLum > peakLum) peakLum = sLum;
+
+        // Inverse tone-mapping: expand bright lamps/windows into true HDR (>1.0)
+        let hdrGain = 1.15;
+        if (sLum > 0.62) {
+          const excess = (sLum - 0.62) / 0.38;
+          hdrGain += excess * excess * 6.5;
         }
+
+        const hr = lr * hdrGain;
+        const hg = lg * hdrGain;
+        const hb = lb * hdrGain;
+
+        // Smooth into persistent float buffer & pack to Half-Float
+        const fr = this.hdrFloat[p] + (hr - this.hdrFloat[p]) * smooth;
+        const fg = this.hdrFloat[p + 1] + (hg - this.hdrFloat[p + 1]) * smooth;
+        const fb = this.hdrFloat[p + 2] + (hb - this.hdrFloat[p + 2]) * smooth;
+
+        this.hdrFloat[p] = fr;
+        this.hdrFloat[p + 1] = fg;
+        this.hdrFloat[p + 2] = fb;
+        this.hdrFloat[p + 3] = 1.0;
+
+        this.hdrHalf[p] = toHalf(fr);
+        this.hdrHalf[p + 1] = toHalf(fg);
+        this.hdrHalf[p + 2] = toHalf(fb);
+        this.hdrHalf[p + 3] = oneHalf;
+
+        // Track brightest light source color & direction for shadow-casting keyLight
+        const kw = lum * lum * lum + 0.0002;
+        const nx = (x / (w - 1)) * 2 - 1; // already mirrored
+        weightedX += nx * kw;
+        weightedY += ny * kw;
+        keyR += sr * kw;
+        keyG += sg * kw;
+        keyB += sb * kw;
+        keyWeightSum += kw;
       }
-
-      const avgR = sumR / total;
-      const avgG = sumG / total;
-      const avgB = sumB / total;
-      const avgLum = sumLum / total;
-
-      // Exaggerate warm/cool room color temperature so room lighting changes are clearly visible
-      const maxC = Math.max(avgR, avgG, avgB, 0.04);
-      const nr = avgR / maxC;
-      const ng = avgG / maxC;
-      const nb = avgB / maxC;
-      const mean = (nr + ng + nb) / 3;
-      const boost = 1.45; // amplify warm/cool difference
-      const tintR = THREE.MathUtils.clamp(mean + (nr - mean) * boost, 0.35, 1.0);
-      const tintG = THREE.MathUtils.clamp(mean + (ng - mean) * boost, 0.35, 1.0);
-      const tintB = THREE.MathUtils.clamp(mean + (nb - mean) * boost, 0.35, 1.0);
-
-      const targetColor = new THREE.Color(tintR, tintG, tintB);
-      this.color.lerp(targetColor, 0.28);
-
-      // Wider brightness dynamic range (dim room vs bright window)
-      const targetBright = THREE.MathUtils.clamp(0.22 + avgLum * 1.65, 0.22, 1.35);
-      this.brightness += (targetBright - this.brightness) * 0.24;
-
-      const targetDirX = THREE.MathUtils.clamp((weightedX / weightSum) * 2.4, -1.2, 1.2);
-      const targetDirY = THREE.MathUtils.clamp((weightedY / weightSum) * 2.4, -1.2, 1.2);
-      this.dirX += (targetDirX - this.dirX) * 0.25;
-      this.dirY += (targetDirY - this.dirY) * 0.25;
     }
 
-    // Continuously update live room environment map (~6 FPS) for chrome marble reflections
-    if (nowMs - this.lastEnvTime >= 160) {
-      this.lastEnvTime = nowMs;
-      const ctx = this.envCtx;
-      const w = this.envCanvas.width;
-      const h = this.envCanvas.height;
+    const total = w * halfH;
+    const avgR = sumR / total;
+    const avgG = sumG / total;
+    const avgB = sumB / total;
+    const avgLum = sumLum / total;
 
-      // Warm wooden board bounce on lower hemisphere
-      ctx.globalAlpha = 1.0;
-      const grad = ctx.createLinearGradient(0, h * 0.46, 0, h);
-      grad.addColorStop(0, '#734b2b');
-      grad.addColorStop(1, '#2a180d');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, h * 0.48, w, h * 0.52);
+    // 2. Lower Hemisphere: physically matched wooden board bounce lit by live room color
+    const bounceR = avgR * avgR * 0.55;
+    const bounceG = avgG * avgG * 0.34;
+    const bounceB = avgB * avgB * 0.17;
 
-      // Blend mirrored live front-camera room view into upper hemisphere
-      ctx.save();
-      ctx.globalAlpha = 0.55;
-      ctx.translate(w, 0);
-      ctx.scale(-1, 1);
-      ctx.drawImage(this.video, 0, 0, w, h * 0.55);
-      ctx.restore();
+    for (let y = halfH; y < this.envH; y++) {
+      const t = (y - halfH) / (halfH - 1); // 0 at horizon -> 1 at nadir
+      const falloff = 1.0 - t * 0.65;
+      const br = bounceR * falloff;
+      const bg = bounceG * falloff;
+      const bb = bounceB * falloff;
+      const hrHalf = toHalf(br);
+      const hgHalf = toHalf(bg);
+      const hbHalf = toHalf(bb);
 
-      this.envTexture.needsUpdate = true;
-      return true;
+      for (let x = 0; x < w; x++) {
+        const p = (y * w + x) * 4;
+        this.hdrHalf[p] = hrHalf;
+        this.hdrHalf[p + 1] = hgHalf;
+        this.hdrHalf[p + 2] = hbHalf;
+        this.hdrHalf[p + 3] = oneHalf;
+      }
     }
 
-    return false;
+    this.envTexture.needsUpdate = true;
+
+    // 3. Extract accurate room ambient color & dominant light source color
+    const ambMax = Math.max(avgR, avgG, avgB, 0.04);
+    const targetAmb = new THREE.Color(
+      THREE.MathUtils.clamp(avgR / ambMax, 0.25, 1.0),
+      THREE.MathUtils.clamp(avgG / ambMax, 0.25, 1.0),
+      THREE.MathUtils.clamp(avgB / ambMax, 0.25, 1.0)
+    );
+    this.ambientColor.lerp(targetAmb, 0.25);
+
+    const kR = keyR / keyWeightSum;
+    const kG = keyG / keyWeightSum;
+    const kB = keyB / keyWeightSum;
+    const keyMax = Math.max(kR, kG, kB, 0.04);
+    const targetKey = new THREE.Color(
+      THREE.MathUtils.clamp(kR / keyMax, 0.3, 1.0),
+      THREE.MathUtils.clamp(kG / keyMax, 0.3, 1.0),
+      THREE.MathUtils.clamp(kB / keyMax, 0.3, 1.0)
+    );
+    this.keyColor.lerp(targetKey, 0.25);
+
+    this.brightness += (THREE.MathUtils.clamp(avgLum, 0.08, 1.0) - this.brightness) * 0.25;
+    this.peakLuminance += (THREE.MathUtils.clamp(peakLum, 0.15, 1.0) - this.peakLuminance) * 0.25;
+
+    const targetDirX = THREE.MathUtils.clamp((weightedX / keyWeightSum) * 1.85, -1.0, 1.0);
+    const targetDirY = THREE.MathUtils.clamp((weightedY / keyWeightSum) * 1.85, -1.0, 1.0);
+    this.dirX += (targetDirX - this.dirX) * 0.22;
+    this.dirY += (targetDirY - this.dirY) * 0.22;
+
+    return true;
   }
 }
