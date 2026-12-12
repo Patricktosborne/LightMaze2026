@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="Labyrinth" />
-  <meta name="theme-color" content="#16100c" />
-  <title>Wooden Labyrinth 3D</title>
+  <meta name="apple-mobile-web-app-title" content="LightPinball" />
+  <meta name="theme-color" content="#14161a" />
+  <title>LightPinball 3D</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icon.svg" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
@@ -23,14 +23,20 @@
 <body>
   <div id="canvas-container"></div>
 
-  <!-- Top Minimal HUD -->
+  <!-- Top Minimal Pinball HUD -->
   <header id="hud" class="hud hidden">
     <div class="hud-left">
-      <button id="level-btn" class="pill-btn" title="Switch Maze">Maze 1</button>
-      <span id="timer" class="timer">00.0s</span>
+      <div class="score-pill">
+        <span class="score-label">SCORE</span>
+        <span id="score-val" class="score-val">0</span>
+      </div>
+      <div class="score-pill best">
+        <span class="score-label">BEST</span>
+        <span id="best-val" class="score-val">0</span>
+      </div>
     </div>
     <div class="hud-right">
-      <button id="cam-btn" class="pill-btn icon-btn" title="Toggle Room Light Camera">
+      <button id="cam-btn" class="pill-btn icon-btn" title="Toggle Live Room Mirror & HDRI">
         <span id="light-dot" class="light-dot"></span>
         <span id="cam-label">Room Light</span>
       </button>
@@ -38,43 +44,39 @@
     </div>
   </header>
 
-  <!-- Start Screen (required for iOS DeviceOrientation & Camera permissions) -->
+  <!-- Lower-Corner Multi-Touch Flipper Zones -->
+  <div id="flipper-left-zone" class="flipper-zone left hidden" aria-label="Left Flipper">
+    <div class="flipper-hint">L</div>
+  </div>
+  <div id="flipper-right-zone" class="flipper-zone right hidden" aria-label="Right Flipper">
+    <div class="flipper-hint">R</div>
+  </div>
+
+  <!-- Start Screen (unlocks iOS Motion & Front Camera permissions) -->
   <div id="start-overlay" class="overlay">
     <div class="card">
-      <div class="badge">3D WOODEN LABYRINTH</div>
-      <h1>Labyrinth</h1>
+      <div class="badge">BRUSHED ALUMINUM PINBALL</div>
+      <h1>LightPinball</h1>
       <p class="subtitle">
-        Tilt your iPhone to roll the silver marble through the wooden maze. Avoid the holes and reach the brass goal.
+        Tap the <strong>lower-left</strong> and <strong>lower-right</strong> corners to fire the flippers. Tilt your iPhone to nudge the silver ball and shift the brushed-metal reflections.
       </p>
       <label class="toggle-row">
         <input type="checkbox" id="use-camera-check" checked />
-        <span>Use front camera for live room lighting &amp; reflections</span>
+        <span>Use front camera for live HDRI lighting &amp; brushed aluminum mirror</span>
       </label>
-      <button id="start-btn" class="primary-btn">Drop Marble &amp; Play</button>
+      <button id="start-btn" class="primary-btn">Launch Ball</button>
       <p class="hint">
-        On desktop: use <strong>Arrow Keys / WASD</strong> or drag to tilt.
+        Desktop: <strong>Left / Right Arrows</strong> (or <strong>A / D</strong>) for flippers, <strong>Space</strong> to launch.
       </p>
     </div>
   </div>
 
-  <!-- Fell in Hole Overlay (tap anywhere to drop marble at start) -->
-  <div id="hole-overlay" class="tap-overlay hidden">
+  <!-- Ball Drained Overlay (tap anywhere to relaunch) -->
+  <div id="drain-overlay" class="tap-overlay hidden">
     <div class="tap-prompt">
-      <div class="tap-title">Into the Hole</div>
-      <div class="tap-sub">Tap anywhere to drop marble</div>
-    </div>
-  </div>
-
-  <!-- Victory Overlay -->
-  <div id="win-overlay" class="overlay hidden">
-    <div class="card">
-      <div class="badge gold">MAZE COMPLETE</div>
-      <h2 id="win-time">12.4s</h2>
-      <p id="win-sub" class="subtitle">Smooth rolling!</p>
-      <div class="btn-row">
-        <button id="replay-btn" class="secondary-btn">Replay</button>
-        <button id="next-btn" class="primary-btn">Next Maze</button>
-      </div>
+      <div class="tap-title">Ball Drained</div>
+      <div id="drain-score" class="tap-score">Score: 0</div>
+      <div class="tap-sub">Tap anywhere to launch next ball</div>
     </div>
   </div>
 

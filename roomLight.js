@@ -45,21 +45,29 @@ export class RoomLightSensor {
     this.envTexture.minFilter = THREE.LinearFilter;
     this.envTexture.generateMipmaps = false;
 
-    // Live blurred brushed-aluminum mirror reflection canvases (100% iOS Safari compatible)
-    this.blurCanvas = document.createElement('canvas');
-    this.blurCanvas.width = 24;
-    this.blurCanvas.height = 36;
-    this.blurCtx = this.blurCanvas.getContext('2d');
-    this.blurCtx.imageSmoothingEnabled = true;
+    // Multi-pass cascade blur canvases for 100% pixel-free, zoomed-in brushed aluminum mirror
+    this.blurPass1 = document.createElement('canvas');
+    this.blurPass1.width = 48;
+    this.blurPass1.height = 64;
+    this.blurCtx1 = this.blurPass1.getContext('2d');
+    this.blurCtx1.imageSmoothingEnabled = true;
+    this.blurCtx1.imageSmoothingQuality = 'high';
+
+    this.blurPass2 = document.createElement('canvas');
+    this.blurPass2.width = 10;
+    this.blurPass2.height = 14;
+    this.blurCtx2 = this.blurPass2.getContext('2d');
+    this.blurCtx2.imageSmoothingEnabled = true;
+    this.blurCtx2.imageSmoothingQuality = 'high';
 
     this.mirrorCanvas = document.createElement('canvas');
-    this.mirrorCanvas.width = 192;
-    this.mirrorCanvas.height = 256;
+    this.mirrorCanvas.width = 256;
+    this.mirrorCanvas.height = 384;
     this.mirrorCtx = this.mirrorCanvas.getContext('2d');
     this.mirrorCtx.imageSmoothingEnabled = true;
     this.mirrorCtx.imageSmoothingQuality = 'high';
     this.mirrorCtx.fillStyle = '#aeb8c2';
-    this.mirrorCtx.fillRect(0, 0, 192, 256);
+    this.mirrorCtx.fillRect(0, 0, 256, 384);
 
     this.mirrorTexture = new THREE.CanvasTexture(this.mirrorCanvas);
     this.mirrorTexture.colorSpace = THREE.SRGBColorSpace;
@@ -145,47 +153,54 @@ export class RoomLightSensor {
   }
 
   /**
-   * Updates the live blurred brushed-aluminum mirror texture (~20 FPS).
-   * Uses a tiny downscale + high-quality upscale with slight horizontal stretch
-   * to emulate anisotropic brushed aluminum reflections smoothly on iPhone.
+   * Updates the live zoomed-in, deeply blurred brushed-aluminum mirror texture (~20 FPS).
+   * Zooms 1.9x into the camera center and uses a 2-stage downscale + multi-offset
+   * anisotropic upscale so zero camera pixels are ever visible—just liquid room light.
    */
   updateMirror(nowMs) {
     if (!this.active || this.video.readyState < 2 || this.video.videoWidth === 0) return false;
     if (nowMs - this.lastMirrorTime < 48) return false;
     this.lastMirrorTime = nowMs;
 
-    const bw = this.blurCanvas.width;
-    const bh = this.blurCanvas.height;
+    const p1w = this.blurPass1.width;
+    const p1h = this.blurPass1.height;
+    const p2w = this.blurPass2.width;
+    const p2h = this.blurPass2.height;
     const mw = this.mirrorCanvas.width;
     const mh = this.mirrorCanvas.height;
 
-    // 1. Downscale mirrored camera frame into tiny blur buffer (overscanned 18% for tilt-glide room)
-    this.blurCtx.save();
-    this.blurCtx.translate(bw, 0);
-    this.blurCtx.scale(-1, 1);
-    this.blurCtx.drawImage(this.video, -bw * 0.09, -bh * 0.09, bw * 1.18, bh * 1.18);
-    this.blurCtx.restore();
+    // 1. Scale way up (1.9x zoom into center of camera frame) & mirror horizontally
+    this.blurCtx1.save();
+    this.blurCtx1.translate(p1w, 0);
+    this.blurCtx1.scale(-1, 1);
+    this.blurCtx1.drawImage(this.video, -p1w * 0.45, -p1h * 0.45, p1w * 1.9, p1h * 1.9);
+    this.blurCtx1.restore();
 
-    // 2. Upscale smoothly onto mirrorCanvas with subtle temporal blending for liquid-smooth blur
+    // 2. Cascade downscale to 10x14 for deep optical diffusion
+    this.blurCtx2.drawImage(this.blurPass1, 0, 0, p2w, p2h);
+
+    // 3. Multi-offset jittered upscale onto 256x384 to completely eliminate any grid/pixel edges
     const ctx = this.mirrorCtx;
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 0.55;
-    ctx.drawImage(this.blurCanvas, 0, 0, mw, mh);
+    ctx.globalAlpha = 0.28;
+    ctx.drawImage(this.blurPass2, -16, -12, mw + 32, mh + 24);
+    ctx.globalAlpha = 0.24;
+    ctx.drawImage(this.blurPass2, -26, -6, mw + 52, mh + 12);
+    ctx.globalAlpha = 0.24;
+    ctx.drawImage(this.blurPass2, -6, -18, mw + 12, mh + 36);
+    ctx.globalAlpha = 0.20;
+    ctx.drawImage(this.blurPass2, -34, 0, mw + 68, mh);
 
-    // Subtle horizontal anisotropic brushed smear (shifts +-3px horizontally)
+    // Cool metallic brushed-aluminum base tint
     ctx.globalAlpha = 0.22;
-    ctx.drawImage(this.blurCanvas, -4, 0, mw + 8, mh);
-
-    // Cool metallic aluminum tint so reflections feel unmistakably like satin metal
-    ctx.globalAlpha = 0.26;
-    ctx.fillStyle = '#c4ccd4';
+    ctx.fillStyle = '#bcc6d0';
     ctx.fillRect(0, 0, mw, mh);
 
-    // Brushed aluminum micro-grain streaks overlaid directly into the reflection
+    // Fine brushed aluminum micro-grain streaks overlaid directly into the soft reflection
     if (this.grainOverlay) {
       ctx.globalCompositeOperation = 'overlay';
-      ctx.globalAlpha = 0.58;
+      ctx.globalAlpha = 0.62;
       ctx.drawImage(this.grainOverlay, 0, 0, mw, mh);
     }
     ctx.restore();
