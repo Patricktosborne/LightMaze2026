@@ -5,132 +5,269 @@ function hash2D(x, y) {
   return n - Math.floor(n);
 }
 
-function valueNoise(x, y) {
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
-  const fx = x - ix;
-  const fy = y - iy;
-  const ux = fx * fx * (3 - 2 * fx);
-  const uy = fy * fy * (3 - 2 * fy);
-  const a = hash2D(ix, iy);
-  const b = hash2D(ix + 1, iy);
-  const c = hash2D(ix, iy + 1);
-  const d = hash2D(ix + 1, iy + 1);
-  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
-}
-
-function fbm(x, y, octaves = 4) {
-  let value = 0;
-  let amp = 0.5;
-  let freq = 1;
-  for (let i = 0; i < octaves; i++) {
-    value += amp * valueNoise(x * freq, y * freq);
-    freq *= 2.02;
-    amp *= 0.5;
-  }
-  return value;
-}
-
 /**
- * Generates procedural PBR wood maps (albedo, bump, roughness).
- * Darker wood grain bands have LOW roughness so they reflect the live camera HDRI
- * much more sharply than the matte-satin lighter wood.
+ * Generates a photorealistic, high-gloss lacquered classic Alien Pinball playfield:
+ *  - map: rich space nebula, alien mothership silhouette, tractor beam rings, glyphs, lane arrows
+ *  - emissiveMap: glowing under-glass neon circuits, chevrons & tractor-beam rings
+ *  - roughnessMap: glossy clearcoat lacquer with subtle realistic steel-ball micro-wear
  */
-export function createWoodTextures({
-  baseColor = [206, 162, 112],
-  grainColor = [154, 106, 58],
-  darkRing = [98, 60, 28],
-  size = 512,
-  grainScaleX = 16,
-  grainScaleY = 2.4,
-  seed = 1.7,
-} = {}) {
+export function createAlienPlayfieldTextures() {
+  const W = 1024;
+  const H = 1792;
+
   const colorCanvas = document.createElement('canvas');
-  const bumpCanvas = document.createElement('canvas');
+  const emissiveCanvas = document.createElement('canvas');
   const roughCanvas = document.createElement('canvas');
-  colorCanvas.width = bumpCanvas.width = roughCanvas.width = size;
-  colorCanvas.height = bumpCanvas.height = roughCanvas.height = size;
+  colorCanvas.width = emissiveCanvas.width = roughCanvas.width = W;
+  colorCanvas.height = emissiveCanvas.height = roughCanvas.height = H;
 
-  const cCtx = colorCanvas.getContext('2d');
-  const bCtx = bumpCanvas.getContext('2d');
-  const rCtx = roughCanvas.getContext('2d');
+  const c = colorCanvas.getContext('2d');
+  const e = emissiveCanvas.getContext('2d');
+  const r = roughCanvas.getContext('2d');
 
-  const cImg = cCtx.createImageData(size, size);
-  const bImg = bCtx.createImageData(size, size);
-  const rImg = rCtx.createImageData(size, size);
+  // 1. Deep metallic cosmic playfield lacquer base
+  const bg = c.createRadialGradient(W * 0.5, H * 0.44, 40, W * 0.5, H * 0.48, H * 0.65);
+  bg.addColorStop(0, '#102830');
+  bg.addColorStop(0.35, '#0a1824');
+  bg.addColorStop(0.72, '#070e18');
+  bg.addColorStop(1, '#04070d');
+  c.fillStyle = bg;
+  c.fillRect(0, 0, W, H);
 
-  for (let y = 0; y < size; y++) {
-    const ny = y / size;
-    for (let x = 0; x < size; x++) {
-      const nx = x / size;
+  e.fillStyle = '#000000';
+  e.fillRect(0, 0, W, H);
 
-      // Flowing wood grain rings warped by multi-octave noise
-      const warp = fbm(nx * 3.5 + seed, ny * 2.2 + seed * 1.3, 4);
-      const fine = fbm(nx * 28 + seed * 3, ny * 5 + seed, 3);
-      const ringVal = Math.sin((nx * grainScaleX + warp * 4.5) * Math.PI * 2) * 0.5 + 0.5;
-      const rings = Math.pow(ringVal, 1.7);
+  // Glossy clearcoat roughness base (~0.15 = 38/255)
+  r.fillStyle = 'rgb(38, 38, 38)';
+  r.fillRect(0, 0, W, H);
 
-      // Subtle vertical pores / wood fibers
-      const pores = valueNoise(nx * 140 + seed, ny * 18 + seed);
-      const streak = Math.sin((ny * grainScaleY + warp * 1.4) * Math.PI) * 0.08;
+  // 2. Nebula clouds (bioluminescent green, plasma cyan, magenta)
+  const nebulae = [
+    { x: W * 0.25, y: H * 0.28, rad: 340, col: 'rgba(24, 255, 130, 0.13)' },
+    { x: W * 0.78, y: H * 0.30, rad: 320, col: 'rgba(0, 210, 255, 0.14)' },
+    { x: W * 0.50, y: H * 0.48, rad: 360, col: 'rgba(255, 42, 140, 0.10)' },
+    { x: W * 0.50, y: H * 0.72, rad: 300, col: 'rgba(30, 255, 145, 0.11)' },
+  ];
+  for (const n of nebulae) {
+    const ng = c.createRadialGradient(n.x, n.y, 10, n.x, n.y, n.rad);
+    ng.addColorStop(0, n.col);
+    ng.addColorStop(1, 'rgba(0,0,0,0)');
+    c.fillStyle = ng;
+    c.fillRect(0, 0, W, H);
+  }
 
-      // Darkness factor: 0 = light wood, 1 = dark grain band
-      const mix = Math.min(1, Math.max(0, rings * 0.72 + fine * 0.28 + streak));
-      const darkAccent = Math.pow(Math.max(0, 1 - ringVal), 3.2) * 0.65;
-      const grainDarkness = Math.min(1, Math.max(0, mix * 0.55 + darkAccent * 0.85));
-      const poreDark = pores > 0.88 ? 0.16 : 0;
+  // 3. Crisp starfield dots
+  for (let i = 0; i < 420; i++) {
+    const sx = hash2D(i, 1.1) * W;
+    const sy = hash2D(i, 2.3) * H;
+    const sr = 0.7 + hash2D(i, 3.7) * 2.1;
+    const alpha = 0.22 + hash2D(i, 5.1) * 0.65;
+    c.fillStyle = i % 7 === 0 ? `rgba(110, 255, 185, ${alpha})` : `rgba(215, 240, 255, ${alpha})`;
+    c.beginPath();
+    c.arc(sx, sy, sr, 0, Math.PI * 2);
+    c.fill();
+  }
 
-      const r = Math.min(255, Math.max(0,
-        baseColor[0] * (1 - mix) + grainColor[0] * mix - darkAccent * (baseColor[0] - darkRing[0]) - poreDark * 65
-      ));
-      const g = Math.min(255, Math.max(0,
-        baseColor[1] * (1 - mix) + grainColor[1] * mix - darkAccent * (baseColor[1] - darkRing[1]) - poreDark * 50
-      ));
-      const b = Math.min(255, Math.max(0,
-        baseColor[2] * (1 - mix) + grainColor[2] * mix - darkAccent * (baseColor[2] - darkRing[2]) - poreDark * 36
-      ));
+  // 4. Subtle geometric alien circuit lines across the playfield
+  c.strokeStyle = 'rgba(57, 255, 136, 0.16)';
+  c.lineWidth = 3;
+  e.strokeStyle = 'rgba(20, 140, 75, 0.35)';
+  e.lineWidth = 2.5;
+  for (const side of [-1, 1]) {
+    for (const ctx of [c, e]) {
+      ctx.beginPath();
+      ctx.moveTo(W * 0.5 + side * 410, H * 0.16);
+      ctx.lineTo(W * 0.5 + side * 320, H * 0.24);
+      ctx.lineTo(W * 0.5 + side * 320, H * 0.54);
+      ctx.lineTo(W * 0.5 + side * 220, H * 0.64);
+      ctx.lineTo(W * 0.5 + side * 220, H * 0.78);
+      ctx.stroke();
 
-      const idx = (y * size + x) * 4;
-      cImg.data[idx] = r;
-      cImg.data[idx + 1] = g;
-      cImg.data[idx + 2] = b;
-      cImg.data[idx + 3] = 255;
-
-      // Bump: subtle grain ridges and pores
-      const bump = Math.min(255, Math.max(0, 145 + (rings - 0.5) * 45 + (fine - 0.5) * 30 - poreDark * 130));
-      bImg.data[idx] = bImg.data[idx + 1] = bImg.data[idx + 2] = bump;
-      bImg.data[idx + 3] = 255;
-
-      // Roughness channel: INVERTED for dark grain!
-      // Light wood = matte-satin (~215 = 0.84 roughness)
-      // Darker grain bands = glossy/reflective (~26 = 0.10 roughness) so they clearly reflect the live camera HDRI
-      const rough = Math.min(240, Math.max(20, 218 - grainDarkness * 190 - poreDark * 40));
-      rImg.data[idx] = rImg.data[idx + 1] = rImg.data[idx + 2] = rough;
-      rImg.data[idx + 3] = 255;
+      ctx.beginPath();
+      ctx.moveTo(W * 0.5 + side * 360, H * 0.34);
+      ctx.lineTo(W * 0.5 + side * 255, H * 0.42);
+      ctx.lineTo(W * 0.5 + side * 255, H * 0.50);
+      ctx.stroke();
     }
   }
 
-  cCtx.putImageData(cImg, 0, 0);
-  bCtx.putImageData(bImg, 0, 0);
-  rCtx.putImageData(rImg, 0, 0);
+  // 5. Center Alien Mothership Emblem & Concentric Tractor-Beam Rings
+  const cx = W * 0.5;
+  const cy = H * 0.60;
+
+  // Concentric tractor beam rings
+  const rings = [
+    { rad: 215, col: '#18ff88', w: 4, em: 0.45 },
+    { rad: 168, col: '#00e5ff', w: 3, em: 0.55 },
+    { rad: 122, col: '#ff2e93', w: 3, em: 0.5 },
+    { rad: 78, col: '#5dff8a', w: 5, em: 0.85 },
+  ];
+  for (const ring of rings) {
+    c.strokeStyle = ring.col;
+    c.lineWidth = ring.w;
+    c.globalAlpha = 0.55;
+    c.beginPath();
+    c.arc(cx, cy, ring.rad, 0, Math.PI * 2);
+    c.stroke();
+
+    e.strokeStyle = ring.col;
+    e.lineWidth = ring.w;
+    e.globalAlpha = ring.em;
+    e.beginPath();
+    e.arc(cx, cy, ring.rad, 0, Math.PI * 2);
+    e.stroke();
+  }
+  c.globalAlpha = 1;
+  e.globalAlpha = 1;
+
+  // Stylized Alien Saucer Silhouette inside the tractor rings
+  c.save();
+  c.translate(cx, cy);
+  // Saucer body
+  const saucerGrad = c.createLinearGradient(-130, -30, 130, 30);
+  saucerGrad.addColorStop(0, '#132833');
+  saucerGrad.addColorStop(0.5, '#2b5866');
+  saucerGrad.addColorStop(1, '#10222c');
+  c.fillStyle = saucerGrad;
+  c.strokeStyle = '#4bff9e';
+  c.lineWidth = 4;
+  c.beginPath();
+  c.ellipse(0, 6, 132, 34, 0, 0, Math.PI * 2);
+  c.fill();
+  c.stroke();
+
+  // Saucer glass dome
+  const domeGrad = c.createRadialGradient(-16, -24, 6, 0, -14, 72);
+  domeGrad.addColorStop(0, '#9dffcb');
+  domeGrad.addColorStop(0.5, '#19c97b');
+  domeGrad.addColorStop(1, '#093829');
+  c.fillStyle = domeGrad;
+  c.beginPath();
+  c.ellipse(0, -12, 62, 36, 0, Math.PI, Math.PI * 2);
+  c.fill();
+
+  // Glowing saucer porthole lights
+  for (let i = -3; i <= 3; i++) {
+    const px = i * 34;
+    const py = 8 + Math.abs(i) * 2.5;
+    c.fillStyle = i % 2 === 0 ? '#5dff8a' : '#00e5ff';
+    c.beginPath();
+    c.arc(px, py, 7, 0, Math.PI * 2);
+    c.fill();
+
+    e.fillStyle = i % 2 === 0 ? '#5dff8a' : '#00e5ff';
+    e.beginPath();
+    e.arc(cx + px, cy + py, 7.5, 0, Math.PI * 2);
+    e.fill();
+  }
+  c.restore();
+
+  // 6. Arcade Playfield Typography ("XENO MOTHERSHIP" + lane callouts)
+  c.save();
+  c.textAlign = 'center';
+  c.font = '900 44px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  c.fillStyle = '#5dff8a';
+  c.fillText('MOTHERSHIP', cx, cy + 108);
+  e.textAlign = 'center';
+  e.font = '900 44px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  e.fillStyle = 'rgba(57, 255, 122, 0.72)';
+  e.fillText('MOTHERSHIP', cx, cy + 108);
+
+  c.font = '800 26px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  c.fillStyle = '#66e6ff';
+  c.fillText('WARP LANES  •  500 BONUS', cx, H * 0.215);
+  e.font = '800 26px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  e.fillStyle = 'rgba(0, 229, 255, 0.55)';
+  e.fillText('WARP LANES  •  500 BONUS', cx, H * 0.215);
+  c.restore();
+
+  // 7. Glowing Arcade Arrow Chevrons pointing up the left, center, and right lanes
+  function drawChevron(x, y, rot, col) {
+    for (const ctx of [c, e]) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(rot);
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(0, -24);
+      ctx.lineTo(22, 18);
+      ctx.lineTo(0, 8);
+      ctx.lineTo(-22, 18);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+  drawChevron(W * 0.24, H * 0.52, -0.18, '#00e5ff');
+  drawChevron(W * 0.50, H * 0.45, 0, '#ff2e93');
+  drawChevron(W * 0.76, H * 0.52, 0.18, '#39ff6a');
+
+  // 8. Realistic subtle ball-wear roughness variations along playfield lanes
+  for (let i = 0; i < 1200; i++) {
+    const rx = hash2D(i, 8.1) * W;
+    const ry = hash2D(i, 9.4) * H;
+    const rw = 2 + hash2D(i, 4.4) * 5;
+    const rh = 18 + hash2D(i, 6.2) * 55;
+    r.fillStyle = i % 3 === 0 ? 'rgba(65, 65, 65, 0.14)' : 'rgba(26, 26, 26, 0.14)';
+    r.fillRect(rx, ry, rw, rh);
+  }
 
   const map = new THREE.CanvasTexture(colorCanvas);
-  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  const emissiveMap = new THREE.CanvasTexture(emissiveCanvas);
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
 
   map.colorSpace = THREE.SRGBColorSpace;
-  for (const tex of [map, bumpMap, roughnessMap]) {
+  emissiveMap.colorSpace = THREE.SRGBColorSpace;
+  for (const tex of [map, emissiveMap, roughnessMap]) {
+    tex.anisotropy = 8;
+    tex.needsUpdate = true;
+  }
+
+  return { map, emissiveMap, roughnessMap };
+}
+
+/**
+ * Generates dark brushed titanium/anodized gunmetal maps for the pinball cabinet frame.
+ */
+export function createDarkMetalTextures(size = 512) {
+  const mapCanvas = document.createElement('canvas');
+  const roughCanvas = document.createElement('canvas');
+  mapCanvas.width = roughCanvas.width = size;
+  mapCanvas.height = roughCanvas.height = size;
+
+  const mCtx = mapCanvas.getContext('2d');
+  const rCtx = roughCanvas.getContext('2d');
+
+  mCtx.fillStyle = '#181e26';
+  mCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = 'rgb(76, 76, 76)';
+  rCtx.fillRect(0, 0, size, size);
+
+  for (let y = 0; y < size; y++) {
+    const d = (hash2D(y * 1.4, 3.2) - 0.5) * 16;
+    const v = Math.max(12, Math.min(48, 26 + d));
+    mCtx.fillStyle = `rgb(${v}, ${v + 4}, ${v + 10})`;
+    mCtx.fillRect(0, y, size, 1);
+
+    const rv = Math.max(46, Math.min(110, 74 - d * 1.4));
+    rCtx.fillStyle = `rgb(${rv}, ${rv}, ${rv})`;
+    rCtx.fillRect(0, y, size, 1);
+  }
+
+  const map = new THREE.CanvasTexture(mapCanvas);
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  for (const tex of [map, roughnessMap]) {
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.anisotropy = 8;
     tex.needsUpdate = true;
   }
-
-  return { map, bumpMap, roughnessMap };
+  return { map, roughnessMap };
 }
 
 /**
- * Soft radial shadow/AO disc placed directly under the marble.
+ * Soft radial shadow/AO disc placed directly under the steel ball & bumpers.
  */
 export function createContactShadowTexture() {
   const size = 128;
@@ -138,10 +275,10 @@ export function createContactShadowTexture() {
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext('2d');
   const grad = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
-  grad.addColorStop(0, 'rgba(8, 4, 2, 0.82)');
-  grad.addColorStop(0.38, 'rgba(8, 4, 2, 0.44)');
-  grad.addColorStop(0.72, 'rgba(8, 4, 2, 0.12)');
-  grad.addColorStop(1, 'rgba(8, 4, 2, 0)');
+  grad.addColorStop(0, 'rgba(2, 4, 8, 0.85)');
+  grad.addColorStop(0.4, 'rgba(2, 4, 8, 0.45)');
+  grad.addColorStop(0.74, 'rgba(2, 4, 8, 0.12)');
+  grad.addColorStop(1, 'rgba(2, 4, 8, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(canvas);
@@ -150,8 +287,7 @@ export function createContactShadowTexture() {
 }
 
 /**
- * Linear falloff Ambient Occlusion gradient texture for wall-to-deck crevices.
- * U = 0 is against the wall (darkest AO), U = 1 fades smoothly to transparent.
+ * Linear falloff Ambient Occlusion gradient texture for cabinet wall crevices.
  */
 export function createWallAOTexture() {
   const w = 64;
@@ -161,10 +297,10 @@ export function createWallAOTexture() {
   canvas.height = h;
   const ctx = canvas.getContext('2d');
   const grad = ctx.createLinearGradient(0, 0, w, 0);
-  grad.addColorStop(0, 'rgba(12, 6, 2, 0.62)');
-  grad.addColorStop(0.3, 'rgba(12, 6, 2, 0.30)');
-  grad.addColorStop(0.68, 'rgba(12, 6, 2, 0.08)');
-  grad.addColorStop(1, 'rgba(12, 6, 2, 0)');
+  grad.addColorStop(0, 'rgba(2, 5, 10, 0.72)');
+  grad.addColorStop(0.32, 'rgba(2, 5, 10, 0.34)');
+  grad.addColorStop(0.7, 'rgba(2, 5, 10, 0.08)');
+  grad.addColorStop(1, 'rgba(2, 5, 10, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
   const tex = new THREE.CanvasTexture(canvas);
@@ -172,108 +308,4 @@ export function createWallAOTexture() {
   tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.needsUpdate = true;
   return tex;
-}
-
-/**
- * Generates procedural brushed aluminum PBR maps + a grain overlay canvas
- * used to turn the live blurred camera feed into a rough brushed-metal mirror.
- */
-export function createBrushedAluminumTextures(size = 512) {
-  const fallbackCanvas = document.createElement('canvas');
-  const bumpCanvas = document.createElement('canvas');
-  const roughCanvas = document.createElement('canvas');
-  const grainCanvas = document.createElement('canvas');
-
-  fallbackCanvas.width = bumpCanvas.width = roughCanvas.width = size;
-  fallbackCanvas.height = bumpCanvas.height = roughCanvas.height = size;
-  grainCanvas.width = 192;
-  grainCanvas.height = 256;
-
-  const fCtx = fallbackCanvas.getContext('2d');
-  const bCtx = bumpCanvas.getContext('2d');
-  const rCtx = roughCanvas.getContext('2d');
-  const gCtx = grainCanvas.getContext('2d');
-
-  // Fallback brushed silver base
-  const grad = fCtx.createLinearGradient(0, 0, size, size);
-  grad.addColorStop(0, '#c8d0d8');
-  grad.addColorStop(0.5, '#aeb8c2');
-  grad.addColorStop(1, '#8d98a4');
-  fCtx.fillStyle = grad;
-  fCtx.fillRect(0, 0, size, size);
-
-  bCtx.fillStyle = '#808080';
-  bCtx.fillRect(0, 0, size, size);
-
-  // Base satin aluminum roughness (~0.26 = 66/255)
-  rCtx.fillStyle = 'rgb(68, 68, 68)';
-  rCtx.fillRect(0, 0, size, size);
-
-  // Neutral mid-gray for overlay grain canvas
-  gCtx.fillStyle = 'rgb(128, 128, 128)';
-  gCtx.fillRect(0, 0, grainCanvas.width, grainCanvas.height);
-
-  // Fine horizontal machined brushed streaks
-  for (let y = 0; y < size; y++) {
-    const rowJitter = (hash2D(y * 0.73, 4.1) - 0.5) * 28;
-    const fine = (hash2D(y * 3.1, 11.7) - 0.5) * 18;
-    const delta = rowJitter + fine;
-
-    // Fallback metallic sheen
-    const fVal = Math.min(255, Math.max(0, 185 + delta));
-    fCtx.fillStyle = `rgba(${fVal}, ${fVal + 3}, ${fVal + 8}, 0.22)`;
-    fCtx.fillRect(0, y, size, 1);
-
-    // Bump micro-grooves
-    const bVal = Math.min(255, Math.max(0, 128 + delta * 1.6));
-    bCtx.fillStyle = `rgb(${bVal}, ${bVal}, ${bVal})`;
-    bCtx.fillRect(0, y, size, 1);
-
-    // Roughness streaks (0.16 to 0.36)
-    const rVal = Math.min(105, Math.max(38, 68 - delta * 0.9));
-    rCtx.fillStyle = `rgb(${rVal}, ${rVal}, ${rVal})`;
-    rCtx.fillRect(0, y, size, 1);
-  }
-
-  // Add subtle broken micro-scratches for realistic brushed aluminum texture
-  for (let i = 0; i < 900; i++) {
-    const x = hash2D(i, 1.3) * size;
-    const y = hash2D(i, 5.7) * size;
-    const len = 35 + hash2D(i, 9.2) * 140;
-    const bright = hash2D(i, 13.4) > 0.5;
-    bCtx.fillStyle = bright ? 'rgba(210,210,210,0.22)' : 'rgba(55,55,55,0.22)';
-    bCtx.fillRect(x, y, len, 1);
-    rCtx.fillStyle = bright ? 'rgba(42,42,42,0.35)' : 'rgba(98,98,98,0.35)';
-    rCtx.fillRect(x, y, len, 1);
-  }
-
-  // Build brushed grain overlay for the live mirror canvas
-  for (let y = 0; y < grainCanvas.height; y++) {
-    const d = (hash2D(y * 1.9, 8.3) - 0.5) * 46;
-    const v = Math.min(255, Math.max(0, 128 + d));
-    gCtx.fillStyle = `rgb(${v}, ${v}, ${v})`;
-    gCtx.fillRect(0, y, grainCanvas.width, 1);
-  }
-  for (let i = 0; i < 320; i++) {
-    const x = hash2D(i, 2.7) * grainCanvas.width;
-    const y = hash2D(i, 6.1) * grainCanvas.height;
-    const len = 24 + hash2D(i, 10.4) * 70;
-    const bright = hash2D(i, 14.2) > 0.5;
-    gCtx.fillStyle = bright ? 'rgba(215,222,230,0.24)' : 'rgba(62,68,75,0.24)';
-    gCtx.fillRect(x, y, len, 1);
-  }
-
-  const fallbackMap = new THREE.CanvasTexture(fallbackCanvas);
-  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
-  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
-
-  fallbackMap.colorSpace = THREE.SRGBColorSpace;
-  for (const tex of [fallbackMap, bumpMap, roughnessMap]) {
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.anisotropy = 8;
-    tex.needsUpdate = true;
-  }
-
-  return { fallbackMap, bumpMap, roughnessMap, grainCanvas };
 }

@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="LightPinball" />
-  <meta name="theme-color" content="#14161a" />
-  <title>LightPinball 3D</title>
+  <meta name="apple-mobile-web-app-title" content="XENO Pinball" />
+  <meta name="theme-color" content="#06090e" />
+  <title>XENO Pinball 3D</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icon.svg" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
@@ -15,7 +15,8 @@
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
       }
     }
   </script>
@@ -23,26 +24,31 @@
 <body>
   <div id="canvas-container"></div>
 
-  <!-- Top Minimal Pinball HUD -->
+  <!-- Top Arcade Pinball HUD -->
   <header id="hud" class="hud hidden">
     <div class="hud-left">
       <div class="score-pill">
         <span class="score-label">SCORE</span>
         <span id="score-val" class="score-val">0</span>
       </div>
+      <div id="mult-pill" class="score-pill mult hidden">
+        <span id="mult-val" class="score-val">2X</span>
+      </div>
+    </div>
+    <div class="hud-right">
+      <div class="score-pill balls">
+        <span class="score-label">BALL</span>
+        <span id="ball-val" class="score-val">1/3</span>
+      </div>
       <div class="score-pill best">
         <span class="score-label">BEST</span>
         <span id="best-val" class="score-val">0</span>
       </div>
     </div>
-    <div class="hud-right">
-      <button id="cam-btn" class="pill-btn icon-btn" title="Toggle Live Room Mirror & HDRI">
-        <span id="light-dot" class="light-dot"></span>
-        <span id="cam-label">Room Light</span>
-      </button>
-      <button id="cal-btn" class="pill-btn" title="Zero Tilt Angle">Zero</button>
-    </div>
   </header>
+
+  <!-- Floating Arcade Callout Banner (e.g. WARP BONUS! / OVERDRIVE 2X!) -->
+  <div id="callout" class="callout hidden"></div>
 
   <!-- Lower-Corner Multi-Touch Flipper Zones -->
   <div id="flipper-left-zone" class="flipper-zone left hidden" aria-label="Left Flipper">
@@ -52,36 +58,29 @@
     <div class="flipper-hint">R</div>
   </div>
 
-  <!-- Start Screen (unlocks iOS Motion & Front Camera permissions) -->
+  <!-- Start Screen -->
   <div id="start-overlay" class="overlay">
     <div class="card">
-      <div class="badge">BRUSHED ALUMINUM PINBALL</div>
-      <h1>LightPinball</h1>
+      <div class="badge">CLASSIC ARCADE PINBALL</div>
+      <h1>XENO<span>PINBALL</span></h1>
       <p class="subtitle">
-        Tap the <strong>lower-left</strong> and <strong>lower-right</strong> corners to fire the flippers. Tilt your iPhone to nudge the silver ball and shift the brushed-metal reflections.
+        Tap the <strong>lower-left</strong> and <strong>lower-right</strong> corners to fire the flippers. Smash the UFO bumpers, light all 3 warp lanes, and trigger Mothership Overdrive!
       </p>
-      <label class="toggle-row">
-        <input type="checkbox" id="use-camera-check" checked />
-        <span>Use front camera for live HDRI lighting &amp; brushed aluminum mirror</span>
-      </label>
       <button id="start-btn" class="primary-btn">Launch Ball</button>
       <p class="hint">
-        Desktop: <strong>Left / Right Arrows</strong> (or <strong>A / D</strong>) for flippers, <strong>Space</strong> to launch.
+        Tilt gently to nudge &bull; Desktop: <strong>Left / Right</strong> or <strong>A / D</strong> &amp; <strong>Space</strong>
       </p>
     </div>
   </div>
 
-  <!-- Ball Drained Overlay (tap anywhere to relaunch) -->
+  <!-- Ball Drained / Game Over Overlay -->
   <div id="drain-overlay" class="tap-overlay hidden">
     <div class="tap-prompt">
-      <div class="tap-title">Ball Drained</div>
+      <div id="drain-title" class="tap-title">Ball Lost</div>
       <div id="drain-score" class="tap-score">Score: 0</div>
-      <div class="tap-sub">Tap anywhere to launch next ball</div>
+      <div id="drain-sub" class="tap-sub">Tap anywhere to launch next ball</div>
     </div>
   </div>
-
-  <!-- Off-screen (but rendered) video element so iOS Safari never pauses front-camera frame decoding -->
-  <video id="room-video" playsinline webkit-playsinline muted autoplay style="position:fixed;top:0;left:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1;"></video>
 
   <script type="module" src="app.js"></script>
 </body>

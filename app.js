@@ -1,36 +1,43 @@
 import * as THREE from 'three';
-import { createWoodTextures, createContactShadowTexture, createWallAOTexture, createBrushedAluminumTextures } from './textures.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import {
+  createAlienPlayfieldTextures,
+  createDarkMetalTextures,
+  createContactShadowTexture,
+  createWallAOTexture,
+} from './textures.js';
 import { SoundEngine } from './audio.js';
-import { RoomLightSensor } from './roomLight.js';
 
 // DOM Elements
 const container = document.getElementById('canvas-container');
 const hudEl = document.getElementById('hud');
 const scoreValEl = document.getElementById('score-val');
 const bestValEl = document.getElementById('best-val');
-const camBtn = document.getElementById('cam-btn');
-const camLabel = document.getElementById('cam-label');
-const lightDot = document.getElementById('light-dot');
-const calBtn = document.getElementById('cal-btn');
+const ballValEl = document.getElementById('ball-val');
+const multPillEl = document.getElementById('mult-pill');
+const multValEl = document.getElementById('mult-val');
+const calloutEl = document.getElementById('callout');
 const leftFlipZone = document.getElementById('flipper-left-zone');
 const rightFlipZone = document.getElementById('flipper-right-zone');
 const startOverlay = document.getElementById('start-overlay');
 const startBtn = document.getElementById('start-btn');
-const useCameraCheck = document.getElementById('use-camera-check');
 const drainOverlay = document.getElementById('drain-overlay');
+const drainTitleEl = document.getElementById('drain-title');
 const drainScoreEl = document.getElementById('drain-score');
-const videoEl = document.getElementById('room-video');
+const drainSubEl = document.getElementById('drain-sub');
 
 const sound = new SoundEngine();
-const roomLight = new RoomLightSensor(videoEl);
 
 // Table Dimensions (adapts height to fill portrait iPhone screens edge-to-edge)
 const BOARD = {
   width: 9.0,
-  baseHeight: 15.0,
+  baseHeight: 15.6,
   thickness: 0.75,
   frameWidth: 0.42,
-  frameHeight: 0.95,
+  frameHeight: 0.96,
   ballRadius: 0.34,
 };
 
@@ -41,14 +48,14 @@ function computeBoardDimensions() {
   const totalW = BOARD.width + BOARD.frameWidth * 2;
   if (aspect < 0.82) {
     const targetTotalH = totalW / aspect;
-    activeHeight = Math.max(13.5, Math.min(25.0, targetTotalH - BOARD.frameWidth * 2));
+    activeHeight = Math.max(13.8, Math.min(25.0, targetTotalH - BOARD.frameWidth * 2));
   } else {
     activeHeight = BOARD.baseHeight;
   }
 }
 computeBoardDimensions();
 
-// Renderer Setup
+// Renderer Setup (Photorealistic ACES Filmic + VSM Soft Shadows + UnrealBloomPass)
 const renderer = new THREE.WebGLRenderer({
   antialias: true,
   powerPreference: 'high-performance',
@@ -58,12 +65,12 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.VSMShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.88;
+renderer.toneMappingExposure = 0.96;
 container.appendChild(renderer.domElement);
 
-// Scene & Off-Axis Top-Down Camera (never rotates compared to screen)
+// Scene & Locked Top-Down Off-Axis Camera (zero rotation compared to screen)
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x14161a);
+scene.background = new THREE.Color(0x05080d);
 
 const CAM_Y = 20.0;
 const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.5, 80);
@@ -102,52 +109,85 @@ function updateOffAxisCamera(eyeX, eyeZ) {
 }
 updateOffAxisCamera(0, 0);
 
-// Environment Map (Studio fallback + Live Half-Float Camera HDRI)
+// Post-Processing: Optical Neon Glow via UnrealBloomPass
+const composer = new EffectComposer(renderer);
+const renderPass = new RenderPass(scene, camera);
+composer.addPass(renderPass);
+
+const bloomPass = new UnrealBloomPass(
+  new THREE.Vector2(window.innerWidth, window.innerHeight),
+  0.54, // strength
+  0.45, // radius
+  0.72  // threshold (only bright emissive alien lights bloom)
+);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+// Photorealistic Arcade Studio HDRI Environment Map (PMREMGenerator)
 const pmremGenerator = new THREE.PMREMGenerator(renderer);
 pmremGenerator.compileEquirectangularShader();
 
-function createStudioEnvMap() {
+function createArcadeEnvMap() {
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x181c22);
+  envScene.background = new THREE.Color(0x060b12);
 
-  const softbox = new THREE.Mesh(
-    new THREE.PlaneGeometry(14, 14),
-    new THREE.MeshBasicMaterial({ color: 0xfff3e0, side: THREE.DoubleSide })
+  // Overhead cool arcade marquee light bar
+  const marquee = new THREE.Mesh(
+    new THREE.PlaneGeometry(14, 4),
+    new THREE.MeshBasicMaterial({ color: 0xe6f8ff, side: THREE.DoubleSide })
   );
-  softbox.position.set(-3, 9, -2);
-  softbox.lookAt(0, 0, 0);
-  envScene.add(softbox);
+  marquee.position.set(0, 10, -5);
+  marquee.lookAt(0, 0, 0);
+  envScene.add(marquee);
 
-  const windowLight = new THREE.Mesh(
-    new THREE.PlaneGeometry(10, 12),
-    new THREE.MeshBasicMaterial({ color: 0xd0e8ff, side: THREE.DoubleSide })
+  // Bioluminescent green neon side strip
+  const leftNeon = new THREE.Mesh(
+    new THREE.PlaneGeometry(14, 3),
+    new THREE.MeshBasicMaterial({ color: 0x39ff88, side: THREE.DoubleSide })
   );
-  windowLight.position.set(10, 4, 3);
-  windowLight.lookAt(0, 0, 0);
-  envScene.add(windowLight);
+  leftNeon.position.set(-10, 5, 0);
+  leftNeon.lookAt(0, 0, 0);
+  envScene.add(leftNeon);
 
+  // Plasma cyan + magenta arcade cabinet bounce on right
+  const rightNeon = new THREE.Mesh(
+    new THREE.PlaneGeometry(14, 3),
+    new THREE.MeshBasicMaterial({ color: 0x00d9ff, side: THREE.DoubleSide })
+  );
+  rightNeon.position.set(10, 5, -2);
+  rightNeon.lookAt(0, 0, 0);
+  envScene.add(rightNeon);
+
+  const backAccent = new THREE.Mesh(
+    new THREE.PlaneGeometry(10, 4),
+    new THREE.MeshBasicMaterial({ color: 0xff2e93, side: THREE.DoubleSide })
+  );
+  backAccent.position.set(2, 6, 10);
+  backAccent.lookAt(0, 0, 0);
+  envScene.add(backAccent);
+
+  // Dark metallic floor bounce
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(30, 30),
-    new THREE.MeshBasicMaterial({ color: 0x3b424d, side: THREE.DoubleSide })
+    new THREE.MeshBasicMaterial({ color: 0x0b1620, side: THREE.DoubleSide })
   );
   floor.rotation.x = -Math.PI / 2;
   floor.position.y = -4;
   envScene.add(floor);
 
-  return pmremGenerator.fromScene(envScene, 0.04);
+  return pmremGenerator.fromScene(envScene, 0.035);
 }
 
-const studioEnvRT = createStudioEnvMap();
-let liveEnvRT = null;
-scene.environment = studioEnvRT.texture;
-scene.environmentIntensity = 0.85;
+const arcadeEnvRT = createArcadeEnvMap();
+scene.environment = arcadeEnvRT.texture;
+scene.environmentIntensity = 1.15;
 
-// Lights
-const hemiLight = new THREE.HemisphereLight(0xffe8cc, 0x20242c, 0.28);
+// Studio Arcade Lights
+const hemiLight = new THREE.HemisphereLight(0x9be7ff, 0x0a141c, 0.42);
 scene.add(hemiLight);
 
-const keyLight = new THREE.DirectionalLight(0xfff0dd, 1.35);
-keyLight.position.set(-5.5, 14, -6.5);
+const keyLight = new THREE.DirectionalLight(0xeef8ff, 1.55);
+keyLight.position.set(-4.5, 16, -6.5);
 keyLight.castShadow = true;
 keyLight.shadow.mapSize.set(512, 512);
 keyLight.shadow.camera.near = 4;
@@ -158,88 +198,71 @@ keyLight.shadow.camera.top = 14.5;
 keyLight.shadow.camera.bottom = -14.5;
 keyLight.shadow.bias = -0.0002;
 keyLight.shadow.normalBias = 0.015;
-keyLight.shadow.radius = 6.5;
+keyLight.shadow.radius = 6.0;
 keyLight.shadow.blurSamples = 14;
 scene.add(keyLight);
 
-const fillLight = new THREE.DirectionalLight(0xcfe4ff, 0.16);
-fillLight.position.set(8, 9, 7);
-scene.add(fillLight);
+const rimLight = new THREE.DirectionalLight(0x39ff88, 0.38);
+rimLight.position.set(7, 8, 8);
+scene.add(rimLight);
 
-// Materials: Brushed Aluminum Mirror Board + Walnut Frame + Chrome Hardware
-const brushedAluminum = createBrushedAluminumTextures(512);
-brushedAluminum.fallbackMap.repeat.set(1, 1.8);
-brushedAluminum.bumpMap.repeat.set(1.4, 2.5);
-brushedAluminum.roughnessMap.repeat.set(1.4, 2.5);
-roomLight.setGrainOverlay(brushedAluminum.grainCanvas);
-
-const deckMaterial = new THREE.MeshPhysicalMaterial({
-  map: brushedAluminum.fallbackMap,
-  bumpMap: brushedAluminum.bumpMap,
-  bumpScale: 0.015,
-  roughnessMap: brushedAluminum.roughnessMap,
+// PBR Photorealistic Materials
+const playfieldTex = createAlienPlayfieldTextures();
+const playfieldMaterial = new THREE.MeshPhysicalMaterial({
+  map: playfieldTex.map,
+  emissive: new THREE.Color(0xffffff),
+  emissiveMap: playfieldTex.emissiveMap,
+  emissiveIntensity: 0.72,
+  roughnessMap: playfieldTex.roughnessMap,
   roughness: 1.0,
-  metalness: 0.42,
-  clearcoat: 0.42,
-  clearcoatRoughnessMap: brushedAluminum.roughnessMap,
-  clearcoatRoughness: 0.72,
-  envMapIntensity: 1.45,
-});
-
-function syncMirrorUVs(tiltX = 0, tiltZ = 0) {
-  roomLight.mirrorTexture.repeat.set(1, 1);
-  roomLight.mirrorTexture.offset.set(-tiltX * 0.05, tiltZ * 0.05);
-}
-syncMirrorUVs(0, 0);
-
-const walnutWood = createWoodTextures({
-  baseColor: [112, 68, 34],
-  grainColor: [74, 40, 18],
-  darkRing: [44, 22, 10],
-  size: 512,
-  grainScaleX: 14,
-  grainScaleY: 3.0,
-  seed: 7.4,
-});
-
-const frameMaterial = new THREE.MeshPhysicalMaterial({
-  map: walnutWood.map,
-  bumpMap: walnutWood.bumpMap,
-  bumpScale: 0.026,
-  roughnessMap: walnutWood.roughnessMap,
-  roughness: 1.0,
-  metalness: 0.04,
-  clearcoat: 0.28,
-  clearcoatRoughnessMap: walnutWood.roughnessMap,
-  clearcoatRoughness: 0.82,
+  metalness: 0.14,
+  clearcoat: 1.0,
+  clearcoatRoughness: 0.07,
   envMapIntensity: 1.35,
+});
+
+const darkMetalTex = createDarkMetalTextures(512);
+const cabinetMaterial = new THREE.MeshPhysicalMaterial({
+  map: darkMetalTex.map,
+  roughnessMap: darkMetalTex.roughnessMap,
+  roughness: 1.0,
+  metalness: 0.78,
+  clearcoat: 0.35,
+  clearcoatRoughness: 0.28,
+  envMapIntensity: 1.25,
   vertexColors: true,
 });
 
 const chromeMaterial = new THREE.MeshPhysicalMaterial({
-  color: 0xf4f7fb,
+  color: 0xf6f9fc,
   metalness: 1.0,
-  roughness: 0.05,
+  roughness: 0.035,
   clearcoat: 1.0,
-  clearcoatRoughness: 0.03,
-  envMapIntensity: 1.65,
-});
-
-const flipperMaterial = new THREE.MeshPhysicalMaterial({
-  color: 0xf0c774,
-  metalness: 0.9,
-  roughness: 0.16,
-  clearcoat: 0.8,
-  clearcoatRoughness: 0.12,
-  envMapIntensity: 1.5,
+  clearcoatRoughness: 0.02,
+  envMapIntensity: 1.75,
 });
 
 const railMaterial = new THREE.MeshPhysicalMaterial({
-  color: 0xd6dde6,
+  color: 0xd9e4ee,
+  metalness: 0.96,
+  roughness: 0.12,
+  clearcoat: 0.6,
+  envMapIntensity: 1.5,
+});
+
+const flipperBodyMaterial = new THREE.MeshPhysicalMaterial({
+  color: 0xe2eef8,
   metalness: 0.92,
-  roughness: 0.18,
-  clearcoat: 0.5,
-  envMapIntensity: 1.4,
+  roughness: 0.14,
+  clearcoat: 0.8,
+  envMapIntensity: 1.5,
+});
+
+const flipperGlowMaterial = new THREE.MeshStandardMaterial({
+  color: 0x39ff6a,
+  emissive: 0x39ff6a,
+  emissiveIntensity: 1.45,
+  roughness: 0.25,
 });
 
 const wallAOMaterial = new THREE.MeshBasicMaterial({
@@ -250,7 +273,7 @@ const wallAOMaterial = new THREE.MeshBasicMaterial({
   polygonOffsetFactor: -1,
 });
 
-function applyVerticalAO(geo, bottomShade = 0.52) {
+function applyVerticalAO(geo, bottomShade = 0.45) {
   const pos = geo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
   for (let i = 0; i < pos.count; i++) {
@@ -263,9 +286,9 @@ function applyVerticalAO(geo, bottomShade = 0.52) {
   return geo;
 }
 
-// Silver Steel Pinball + Contact Shadow
+// Mirror-Polished Steel Pinball + Contact Shadow + Subtle Ball Glow
 const ballMesh = new THREE.Mesh(
-  new THREE.SphereGeometry(BOARD.ballRadius, 36, 28),
+  new THREE.SphereGeometry(BOARD.ballRadius, 40, 32),
   chromeMaterial
 );
 ballMesh.castShadow = true;
@@ -276,17 +299,17 @@ const contactShadowMat = new THREE.MeshBasicMaterial({
   map: createContactShadowTexture(),
   transparent: true,
   depthWrite: false,
-  opacity: 0.78,
+  opacity: 0.85,
 });
 const contactShadow = new THREE.Mesh(
-  new THREE.PlaneGeometry(BOARD.ballRadius * 2.8, BOARD.ballRadius * 2.8),
+  new THREE.PlaneGeometry(BOARD.ballRadius * 2.85, BOARD.ballRadius * 2.85),
   contactShadowMat
 );
 contactShadow.rotation.x = -Math.PI / 2;
 contactShadow.position.y = 0.008;
 scene.add(contactShadow);
 
-// Pinball Table Entities (rebuilt cleanly on resize)
+// Pinball Table Entities
 let tableGroup = new THREE.Group();
 scene.add(tableGroup);
 
@@ -294,7 +317,10 @@ let bumpers = [];
 let slingshots = [];
 let wallSegments = [];
 let rollovers = [];
+let shieldTargets = [];
 let flippers = [];
+let sideStripMats = [];
+let coreRingMat = null;
 
 function disposeGroup(group) {
   group.traverse((obj) => {
@@ -303,9 +329,6 @@ function disposeGroup(group) {
   scene.remove(group);
 }
 
-/**
- * Helper to create a 3D wall/rail segment between (x1, z1) and (x2, z2).
- */
 function addSegmentVisual(parent, x1, z1, x2, z2, radius, height, material, castShadow = true) {
   const dx = x2 - x1;
   const dz = z2 - z1;
@@ -322,10 +345,9 @@ function addSegmentVisual(parent, x1, z1, x2, z2, radius, height, material, cast
   mesh.receiveShadow = true;
   parent.add(mesh);
 
-  // Rounded end caps
   const capGeo = new THREE.CylinderGeometry(radius, radius, height, 14);
   for (const [cx, cz] of [[x1, z1], [x2, z2]]) {
-    const cap = new THREE.Mesh(capGeo, material);
+    const cap = new THREE.Mesh(capGeo, chromeMaterial);
     cap.position.set(cx, height / 2, cz);
     cap.castShadow = castShadow;
     parent.add(cap);
@@ -333,7 +355,7 @@ function addSegmentVisual(parent, x1, z1, x2, z2, radius, height, material, cast
   return mesh;
 }
 
-function buildPinballTable() {
+function buildAlienPinballTable() {
   disposeGroup(tableGroup);
   tableGroup = new THREE.Group();
   scene.add(tableGroup);
@@ -342,7 +364,9 @@ function buildPinballTable() {
   slingshots = [];
   wallSegments = [];
   rollovers = [];
+  shieldTargets = [];
   flippers = [];
+  sideStripMats = [];
 
   const hw = BOARD.width / 2;
   const hh = activeHeight / 2;
@@ -351,43 +375,57 @@ function buildPinballTable() {
   const totalH = fh + BOARD.thickness;
   const baseY = -BOARD.thickness;
 
-  // 1. Brushed Aluminum Mirror Playfield Deck
+  // 1. High-Gloss Lacquered Alien Playfield Deck
   const deckGeo = new THREE.PlaneGeometry(BOARD.width, activeHeight);
-  const deckMesh = new THREE.Mesh(deckGeo, deckMaterial);
+  const deckMesh = new THREE.Mesh(deckGeo, playfieldMaterial);
   deckMesh.rotation.x = -Math.PI / 2;
   deckMesh.position.y = 0;
   deckMesh.receiveShadow = true;
   tableGroup.add(deckMesh);
 
-  // 2. Outer Walnut Wooden Frame
-  const tbGeo = applyVerticalAO(new THREE.BoxGeometry(BOARD.width + fw * 2, totalH, fw), 0.5);
-  const topRail = new THREE.Mesh(tbGeo, frameMaterial);
+  // 2. Dark Brushed Titanium Outer Cabinet Rails
+  const tbGeo = applyVerticalAO(new THREE.BoxGeometry(BOARD.width + fw * 2, totalH, fw), 0.45);
+  const topRail = new THREE.Mesh(tbGeo, cabinetMaterial);
   topRail.position.set(0, baseY + totalH / 2, -(hh + fw / 2));
   topRail.castShadow = true;
   topRail.receiveShadow = true;
   tableGroup.add(topRail);
 
-  const botRail = new THREE.Mesh(tbGeo, frameMaterial);
+  const botRail = new THREE.Mesh(tbGeo, cabinetMaterial);
   botRail.position.set(0, baseY + totalH / 2, hh + fw / 2);
   botRail.castShadow = true;
   botRail.receiveShadow = true;
   tableGroup.add(botRail);
 
-  const lrGeo = applyVerticalAO(new THREE.BoxGeometry(fw, totalH, activeHeight), 0.5);
-  const leftRail = new THREE.Mesh(lrGeo, frameMaterial);
+  const lrGeo = applyVerticalAO(new THREE.BoxGeometry(fw, totalH, activeHeight), 0.45);
+  const leftRail = new THREE.Mesh(lrGeo, cabinetMaterial);
   leftRail.position.set(-(hw + fw / 2), baseY + totalH / 2, 0);
   leftRail.castShadow = true;
   leftRail.receiveShadow = true;
   tableGroup.add(leftRail);
 
-  const rightRail = new THREE.Mesh(lrGeo, frameMaterial);
+  const rightRail = new THREE.Mesh(lrGeo, cabinetMaterial);
   rightRail.position.set(hw + fw / 2, baseY + totalH / 2, 0);
   rightRail.castShadow = true;
   rightRail.receiveShadow = true;
   tableGroup.add(rightRail);
 
-  // Perimeter Ambient Occlusion along outer rails
-  const frameAO = 0.55;
+  // Glowing Neon Under-Cabinet LED Strips along Left & Right Rails
+  for (const [side, col] of [[-1, 0x39ff6a], [1, 0x00e5ff]]) {
+    const stripMat = new THREE.MeshStandardMaterial({
+      color: col,
+      emissive: col,
+      emissiveIntensity: 1.65,
+      roughness: 0.2,
+    });
+    sideStripMats.push(stripMat);
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, activeHeight * 0.88), stripMat);
+    strip.position.set(side * (hw - 0.03), 0.24, 0);
+    tableGroup.add(strip);
+  }
+
+  // Perimeter Ambient Occlusion along cabinet rails
+  const frameAO = 0.58;
   const aoY = 0.004;
   const topAO = new THREE.Mesh(new THREE.PlaneGeometry(frameAO, BOARD.width), wallAOMaterial);
   topAO.rotation.set(-Math.PI / 2, 0, -Math.PI / 2);
@@ -409,7 +447,7 @@ function buildPinballTable() {
   rightAO.position.set(hw - frameAO / 2, aoY, 0);
   tableGroup.add(rightAO);
 
-  // 3. Top Corner Arch Deflectors (so the ball curves smoothly around the top)
+  // 3. Top Corner Stainless Steel Arch Deflectors
   const archOffset = 2.05;
   const archSegments = [
     { x1: -hw, z1: -hh + archOffset, x2: -hw + archOffset, z2: -hh },
@@ -417,91 +455,115 @@ function buildPinballTable() {
   ];
   for (const seg of archSegments) {
     addSegmentVisual(tableGroup, seg.x1, seg.z1, seg.x2, seg.z2, 0.16, 0.72, railMaterial);
-    wallSegments.push({ ...seg, r: 0.16, bounce: 0.72 });
+    wallSegments.push({ ...seg, r: 0.16, bounce: 0.75 });
   }
 
-  // 4. Top Rollover Light Lanes (3 glowing LED targets)
-  const laneZ = -hh * 0.72;
+  // 4. Top Glowing Warp Rollover Lanes (3 neon cyan/green inserts)
+  const laneZ = -hh * 0.73;
   const laneXs = [-1.45, 0, 1.45];
-  // Chrome dividers between lanes
   for (const divX of [-2.2, -0.72, 0.72, 2.2]) {
-    const seg = { x1: divX, z1: laneZ - 0.65, x2: divX, z2: laneZ + 0.65, r: 0.11, bounce: 0.68 };
+    const seg = { x1: divX, z1: laneZ - 0.65, x2: divX, z2: laneZ + 0.65, r: 0.11, bounce: 0.7 };
     addSegmentVisual(tableGroup, seg.x1, seg.z1, seg.x2, seg.z2, seg.r, 0.52, railMaterial);
     wallSegments.push(seg);
   }
   for (const lx of laneXs) {
     const mat = new THREE.MeshStandardMaterial({
-      color: 0xffc857,
-      emissive: 0xffa822,
-      emissiveIntensity: 0.35,
-      roughness: 0.25,
+      color: 0x00e5ff,
+      emissive: 0x00e5ff,
+      emissiveIntensity: 0.55,
+      roughness: 0.2,
     });
-    const led = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.72, 6, 12), mat);
+    const led = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.74, 6, 12), mat);
     led.rotation.x = Math.PI / 2;
     led.position.set(lx, 0.02, laneZ);
     tableGroup.add(led);
     rollovers.push({ x: lx, z: laneZ, r: 0.45, lit: false, mat, cooldown: 0 });
   }
 
-  // 5. Glowing Pop Bumpers (3 main triangle bumpers with PointLights + 2 side mini-bumpers)
+  // 5. Center Pulsing Mothership Reactor Ring Insert
+  coreRingMat = new THREE.MeshStandardMaterial({
+    color: 0x39ff6a,
+    emissive: 0x39ff6a,
+    emissiveIntensity: 1.1,
+    roughness: 0.2,
+  });
+  const coreRing = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.045, 10, 36), coreRingMat);
+  coreRing.rotation.x = Math.PI / 2;
+  coreRing.position.set(0, 0.015, hh * 0.20);
+  tableGroup.add(coreRing);
+
+  // 6. 3 Classic Alien Flying-Saucer UFO Pop Bumpers (+ 2 side plasma pods)
   const bumperSpecs = [
-    { x: -1.78, z: -hh * 0.34, r: 0.66, color: 0xff9e2c, points: 100, pitch: 0, hasLight: true },
-    { x: 1.78, z: -hh * 0.34, r: 0.66, color: 0x2cd8ff, points: 100, pitch: 1, hasLight: true },
-    { x: 0.0, z: -hh * 0.04, r: 0.72, color: 0xff3d6e, points: 150, pitch: 2, hasLight: true },
-    { x: -3.25, z: hh * 0.14, r: 0.46, color: 0x38f29c, points: 120, pitch: 3, hasLight: false },
-    { x: 3.25, z: hh * 0.14, r: 0.46, color: 0xb86bff, points: 120, pitch: 3, hasLight: false },
+    { x: -1.80, z: -hh * 0.34, r: 0.68, color: 0x39ff6a, points: 100, pitch: 0, isUFO: true },
+    { x: 1.80, z: -hh * 0.34, r: 0.68, color: 0x00e5ff, points: 100, pitch: 1, isUFO: true },
+    { x: 0.0, z: -hh * 0.04, r: 0.74, color: 0xff2e93, points: 150, pitch: 2, isUFO: true },
+    { x: -3.28, z: hh * 0.14, r: 0.46, color: 0x9b5cff, points: 120, pitch: 3, isUFO: false },
+    { x: 3.28, z: hh * 0.14, r: 0.46, color: 0x39ff6a, points: 120, pitch: 3, isUFO: false },
   ];
 
   for (const b of bumperSpecs) {
     const group = new THREE.Group();
     group.position.set(b.x, 0, b.z);
 
-    // Soft AO disc beneath bumper
-    const ao = new THREE.Mesh(
-      new THREE.PlaneGeometry(b.r * 3.1, b.r * 3.1),
-      contactShadowMat
-    );
+    // Contact AO disc
+    const ao = new THREE.Mesh(new THREE.PlaneGeometry(b.r * 3.2, b.r * 3.2), contactShadowMat);
     ao.rotation.x = -Math.PI / 2;
     ao.position.y = 0.005;
     group.add(ao);
 
-    // Machined chrome lower skirt
-    const base = new THREE.Mesh(
-      new THREE.CylinderGeometry(b.r * 0.96, b.r * 1.04, 0.28, 28),
+    // Lower chrome pedestal skirt
+    const skirt = new THREE.Mesh(
+      new THREE.CylinderGeometry(b.r * 0.82, b.r * 1.0, 0.24, 28),
       chromeMaterial
     );
-    base.position.y = 0.14;
-    base.castShadow = true;
-    group.add(base);
+    skirt.position.y = 0.12;
+    skirt.castShadow = true;
+    group.add(skirt);
 
-    // Glowing neon acrylic bumper ring
+    // Glowing Alien Plasma Energy Ring
     const glowMat = new THREE.MeshStandardMaterial({
       color: b.color,
       emissive: b.color,
-      emissiveIntensity: 0.9,
-      roughness: 0.18,
+      emissiveIntensity: 1.55,
+      roughness: 0.15,
       metalness: 0.1,
     });
-    const ring = new THREE.Mesh(
-      new THREE.CylinderGeometry(b.r, b.r * 0.94, 0.32, 28),
+    const saucerRim = new THREE.Mesh(
+      new THREE.CylinderGeometry(b.r * 1.04, b.r * 0.92, 0.24, 28),
       glowMat
     );
-    ring.position.y = 0.44;
-    ring.castShadow = true;
-    group.add(ring);
+    saucerRim.position.y = 0.36;
+    saucerRim.castShadow = true;
+    group.add(saucerRim);
 
-    // Polished chrome dome cap
-    const cap = new THREE.Mesh(
-      new THREE.CylinderGeometry(b.r * 0.62, b.r * 0.74, 0.14, 24),
-      chromeMaterial
-    );
-    cap.position.y = 0.66;
-    group.add(cap);
+    if (b.isUFO) {
+      // Flying Saucer Metallic Disc + Glassy Upper Dome + Core Pip
+      const upperDisc = new THREE.Mesh(
+        new THREE.CylinderGeometry(b.r * 0.56, b.r * 0.98, 0.16, 28),
+        chromeMaterial
+      );
+      upperDisc.position.y = 0.56;
+      group.add(upperDisc);
+
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(b.r * 0.44, 24, 16, 0, Math.PI * 2, 0, Math.PI / 2),
+        glowMat
+      );
+      dome.position.y = 0.62;
+      group.add(dome);
+    } else {
+      const cap = new THREE.Mesh(
+        new THREE.CylinderGeometry(b.r * 0.62, b.r * 0.78, 0.14, 24),
+        chromeMaterial
+      );
+      cap.position.y = 0.55;
+      group.add(cap);
+    }
 
     let light = null;
-    if (b.hasLight) {
-      light = new THREE.PointLight(b.color, 1.4, 5.5, 2.0);
-      light.position.set(0, 0.9, 0);
+    if (b.isUFO) {
+      light = new THREE.PointLight(b.color, 2.6, 6.2, 1.8);
+      light.position.set(0, 0.95, 0);
       group.add(light);
     }
 
@@ -519,23 +581,43 @@ function buildPinballTable() {
     });
   }
 
-  // 6. Glowing Triangle Slingshots above the flippers
+  // 7. 3 Alien Shield Standup Targets along Upper-Left & Upper-Right Walls (triggers OVERDRIVE 2X!)
+  const targetCoords = [
+    { x: -hw + 0.18, z: -hh * 0.36 },
+    { x: -hw + 0.18, z: -hh * 0.14 },
+    { x: hw - 0.18, z: -hh * 0.25 },
+  ];
+  for (const t of targetCoords) {
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xff2e93,
+      emissive: 0xff2e93,
+      emissiveIntensity: 1.4,
+      roughness: 0.2,
+    });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.56, 0.85), mat);
+    mesh.position.set(t.x, 0.28, t.z);
+    mesh.castShadow = true;
+    tableGroup.add(mesh);
+    shieldTargets.push({ x: t.x, z: t.z, halfZ: 0.45, mat, hit: false, flash: 0 });
+  }
+
+  // 8. Glowing Plasma Slingshots above the flippers
   const slingSpecs = [
-    { x1: -3.25, z1: hh * 0.36, x2: -2.05, z2: hh * 0.56, color: 0xffb833 },
-    { x1: 3.25, z1: hh * 0.36, x2: 2.05, z2: hh * 0.56, color: 0x33d4ff },
+    { x1: -3.25, z1: hh * 0.36, x2: -2.05, z2: hh * 0.56, color: 0x39ff6a },
+    { x1: 3.25, z1: hh * 0.36, x2: 2.05, z2: hh * 0.56, color: 0x00e5ff },
   ];
   for (const s of slingSpecs) {
     const mat = new THREE.MeshStandardMaterial({
       color: s.color,
       emissive: s.color,
-      emissiveIntensity: 0.85,
-      roughness: 0.25,
+      emissiveIntensity: 1.5,
+      roughness: 0.2,
     });
     addSegmentVisual(tableGroup, s.x1, s.z1, s.x2, s.z2, 0.15, 0.56, mat);
     slingshots.push({ ...s, r: 0.15, mat, flash: 0 });
   }
 
-  // 7. Side Funnel Guide Rails -> leading smoothly straight onto the flipper pivots!
+  // 9. Stainless Steel Funnel Guide Rails -> directly to Flipper Pivots
   const flipperPivotX = 2.25;
   const flipperPivotZ = hh * 0.75;
   const guideRails = [
@@ -544,15 +626,14 @@ function buildPinballTable() {
   ];
   for (const g of guideRails) {
     addSegmentVisual(tableGroup, g.x1, g.z1, g.x2, g.z2, 0.17, 0.64, railMaterial);
-    wallSegments.push({ ...g, r: 0.17, bounce: 0.45 });
+    wallSegments.push({ ...g, r: 0.17, bounce: 0.48 });
   }
 
-  // 8. Left & Right 3D Flippers
-  const flipperLen = 1.88;
+  // 10. Left & Right Chrome + Neon-Green Flippers
+  const flipperLen = 1.90;
   const flipperR = 0.20;
 
   function createFlipper(side) {
-    // side = -1 (left), +1 (right)
     const pivotX = side * flipperPivotX;
     const pivotZ = flipperPivotZ;
     const restAngle = side === -1 ? 0.46 : Math.PI - 0.46;
@@ -561,31 +642,37 @@ function buildPinballTable() {
     const pivotGroup = new THREE.Group();
     pivotGroup.position.set(pivotX, 0, pivotZ);
 
-    // Pivot chrome bolt
     const bolt = new THREE.Mesh(
-      new THREE.CylinderGeometry(flipperR * 1.15, flipperR * 1.15, 0.58, 20),
+      new THREE.CylinderGeometry(flipperR * 1.18, flipperR * 1.18, 0.58, 22),
       chromeMaterial
     );
     bolt.position.y = 0.29;
     bolt.castShadow = true;
     pivotGroup.add(bolt);
 
-    // Flipper body extending along local +X from 0 to flipperLen
+    // Chrome inner flipper body
     const body = new THREE.Mesh(
-      new THREE.BoxGeometry(flipperLen, 0.48, flipperR * 1.75),
-      flipperMaterial
+      new THREE.BoxGeometry(flipperLen, 0.46, flipperR * 1.55),
+      flipperBodyMaterial
     );
-    body.position.set(flipperLen / 2, 0.26, 0);
+    body.position.set(flipperLen / 2, 0.25, 0);
     body.castShadow = true;
     body.receiveShadow = true;
     pivotGroup.add(body);
 
-    // Rounded chrome tip
-    const tip = new THREE.Mesh(
-      new THREE.CylinderGeometry(flipperR * 0.88, flipperR * 0.88, 0.48, 16),
-      flipperMaterial
+    // Glowing alien neon rubber edge strip along the top of the flipper
+    const neonStrip = new THREE.Mesh(
+      new THREE.BoxGeometry(flipperLen * 0.88, 0.08, flipperR * 0.6),
+      flipperGlowMaterial
     );
-    tip.position.set(flipperLen, 0.26, 0);
+    neonStrip.position.set(flipperLen * 0.5, 0.50, 0);
+    pivotGroup.add(neonStrip);
+
+    const tip = new THREE.Mesh(
+      new THREE.CylinderGeometry(flipperR * 0.85, flipperR * 0.85, 0.46, 16),
+      flipperBodyMaterial
+    );
+    tip.position.set(flipperLen, 0.25, 0);
     tip.castShadow = true;
     pivotGroup.add(tip);
 
@@ -610,36 +697,43 @@ function buildPinballTable() {
   flippers.push(createFlipper(-1));
   flippers.push(createFlipper(1));
 
-  // Subtle dark drain well visual at bottom center
-  const drainGlow = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.8, 1.0),
-    new THREE.MeshBasicMaterial({ color: 0x050608, transparent: true, opacity: 0.72 })
+  // Subtle dark drain well at bottom center
+  const drainWell = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.9, 1.1),
+    new THREE.MeshBasicMaterial({ color: 0x020408, transparent: true, opacity: 0.82 })
   );
-  drainGlow.rotation.x = -Math.PI / 2;
-  drainGlow.position.set(0, 0.003, hh - 0.35);
-  tableGroup.add(drainGlow);
+  drainWell.rotation.x = -Math.PI / 2;
+  drainWell.position.set(0, 0.003, hh - 0.35);
+  tableGroup.add(drainWell);
 }
 
-buildPinballTable();
+buildAlienPinballTable();
 
-// Resize handler
 window.addEventListener('resize', () => {
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  renderer.setSize(w, h);
+  composer.setSize(w, h);
+  bloomPass.setSize(w, h);
+
   const prevH = activeHeight;
   computeBoardDimensions();
   if (Math.abs(activeHeight - prevH) > 0.1) {
-    buildPinballTable();
+    buildAlienPinballTable();
     state.z = (state.z / prevH) * activeHeight;
   }
-  syncMirrorUVs(state.tiltX, state.tiltZ);
   updateOffAxisCamera(smoothEyeX, smoothEyeZ);
 });
 
 // Game & Physics State
 const state = {
-  phase: 'menu', // 'menu' | 'playing' | 'drained'
+  phase: 'menu', // 'menu' | 'playing' | 'drained' | 'gameover'
   score: 0,
-  best: Number(localStorage.getItem('lightpinball_best') || 0),
+  best: Number(localStorage.getItem('xenopinball_best') || 0),
+  ballNum: 1,
+  maxBalls: 3,
+  multiplier: 1,
+  overdriveTimer: 0,
   x: 0,
   y: BOARD.ballRadius,
   z: 0,
@@ -657,33 +751,60 @@ const state = {
 };
 bestValEl.textContent = state.best.toLocaleString();
 
+let calloutTimeout = null;
+function showCallout(text) {
+  calloutEl.textContent = text;
+  calloutEl.classList.remove('hidden');
+  calloutEl.style.animation = 'none';
+  void calloutEl.offsetWidth;
+  calloutEl.style.animation = '';
+  clearTimeout(calloutTimeout);
+  calloutTimeout = setTimeout(() => calloutEl.classList.add('hidden'), 1250);
+}
+
 function addScore(pts) {
-  state.score += pts;
+  state.score += pts * state.multiplier;
   scoreValEl.textContent = state.score.toLocaleString();
   if (state.score > state.best) {
     state.best = state.score;
     bestValEl.textContent = state.best.toLocaleString();
-    try { localStorage.setItem('lightpinball_best', String(state.best)); } catch {}
+    try { localStorage.setItem('xenopinball_best', String(state.best)); } catch {}
   }
 }
 
-function launchBall(resetScore = false) {
-  if (resetScore) {
-    state.score = 0;
-    scoreValEl.textContent = '0';
-    for (const r of rollovers) {
-      r.lit = false;
-      r.mat.emissiveIntensity = 0.35;
-    }
+function resetTableTargets() {
+  for (const r of rollovers) {
+    r.lit = false;
+    r.mat.emissiveIntensity = 0.55;
   }
+  for (const t of shieldTargets) {
+    t.hit = false;
+    t.mat.color.setHex(0xff2e93);
+    t.mat.emissive.setHex(0xff2e93);
+    t.mat.emissiveIntensity = 1.4;
+  }
+}
+
+function startNewGame() {
+  state.score = 0;
+  state.ballNum = 1;
+  state.multiplier = 1;
+  state.overdriveTimer = 0;
+  scoreValEl.textContent = '0';
+  ballValEl.textContent = `1/${state.maxBalls}`;
+  multPillEl.classList.add('hidden');
+  resetTableTargets();
+  launchBall();
+}
+
+function launchBall() {
   const hh = activeHeight / 2;
   state.phase = 'playing';
   state.x = 3.55;
-  state.z = -hh * 0.55;
+  state.z = -hh * 0.54;
   state.y = BOARD.ballRadius;
-  // Crisp curved launch up into the top arch and bumpers!
-  state.vx = -6.2 - Math.random() * 2.2;
-  state.vz = -13.5 - Math.random() * 2.5;
+  state.vx = -6.4 - Math.random() * 2.2;
+  state.vz = -13.8 - Math.random() * 2.4;
   state.vy = 0;
   ballMesh.visible = true;
   drainOverlay.classList.add('hidden');
@@ -727,7 +848,7 @@ function bindFlipperZone(el, sideIndex, pointerSet) {
 bindFlipperZone(leftFlipZone, 0, activeLeftPointers);
 bindFlipperZone(rightFlipZone, 1, activeRightPointers);
 
-// Desktop Keyboard Controls (Left/Right Arrows or A/D for flippers, Space to relaunch)
+// Desktop Keyboard Controls
 window.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (k === 'arrowleft' || k === 'a' || k === 'z') {
@@ -737,21 +858,17 @@ window.addEventListener('keydown', (e) => {
     sound.unlock();
     setFlipperPressed(1, true);
   } else if (k === ' ' || k === 'enter') {
-    if (state.phase === 'drained') {
-      launchBall(true);
-    }
+    if (state.phase === 'drained') launchBall();
+    else if (state.phase === 'gameover') startNewGame();
   }
 });
 window.addEventListener('keyup', (e) => {
   const k = e.key.toLowerCase();
-  if (k === 'arrowleft' || k === 'a' || k === 'z') {
-    setFlipperPressed(0, false);
-  } else if (k === 'arrowright' || k === 'd' || k === '/') {
-    setFlipperPressed(1, false);
-  }
+  if (k === 'arrowleft' || k === 'a' || k === 'z') setFlipperPressed(0, false);
+  else if (k === 'arrowright' || k === 'd' || k === '/') setFlipperPressed(1, false);
 });
 
-// Device Orientation (Tilt Nudge + Perspective + Lighting)
+// Gentle iPhone Tilt Nudge + Subtle 3D Box Parallax
 function handleOrientation(e) {
   if (e.beta === null || e.gamma === null) return;
   state.hasDeviceTilt = true;
@@ -764,12 +881,11 @@ function handleOrientation(e) {
     state.needsAutoZero = false;
   }
 
-  const maxAngle = 22;
+  const maxAngle = 24;
   state.tiltX = THREE.MathUtils.clamp((e.gamma - state.zeroGamma) / maxAngle, -1, 1);
   state.tiltZ = THREE.MathUtils.clamp((e.beta - state.zeroBeta) / maxAngle, -1, 1);
 }
 
-// Geometry Helper: closest point on line segment (x1,z1)-(x2,z2) to (px,pz)
 function closestPointOnSegment(px, pz, x1, z1, x2, z2) {
   const dx = x2 - x1;
   const dz = z2 - z1;
@@ -779,23 +895,19 @@ function closestPointOnSegment(px, pz, x1, z1, x2, z2) {
   return { x: x1 + dx * t, z: z1 + dz * t, t };
 }
 
-// Pinball Physics Step (8 substeps per frame for rock-solid fast flipper collisions)
+// 8-Substep Pinball Physics
 const ROLL_AXIS = new THREE.Vector3();
 const ROLL_QUAT = new THREE.Quaternion();
 
 function stepPhysics(dt) {
-  // Update Flipper Angles & Angular Velocities
   for (const f of flippers) {
     const target = f.pressed ? f.activeAngle : f.restAngle;
-    const speed = f.pressed ? 28.0 : 17.0;
+    const speed = f.pressed ? 29.0 : 17.5;
     const diff = target - f.angle;
     const maxStep = speed * dt;
     const prevAngle = f.angle;
-    if (Math.abs(diff) <= maxStep) {
-      f.angle = target;
-    } else {
-      f.angle += Math.sign(diff) * maxStep;
-    }
+    if (Math.abs(diff) <= maxStep) f.angle = target;
+    else f.angle += Math.sign(diff) * maxStep;
     f.omega = (f.angle - prevAngle) / Math.max(dt, 1e-5);
     f.group.rotation.y = -f.angle;
   }
@@ -806,18 +918,16 @@ function stepPhysics(dt) {
   const hw = BOARD.width / 2 - R;
   const hh = activeHeight / 2;
 
-  // Classic sloped pinball gravity (+Z downward) + subtle iPhone tilt nudge
-  const baseSlopeGravity = 12.2;
-  state.vx += state.tiltX * 8.5 * dt;
-  state.vz += (baseSlopeGravity + state.tiltZ * 3.8) * dt;
+  // Classic pinball slope gravity + subtle tilt nudge
+  state.vx += state.tiltX * 6.5 * dt;
+  state.vz += (12.4 + state.tiltZ * 3.0) * dt;
 
-  // Minimal rolling resistance (fast, lively steel ball)
-  const damping = Math.exp(-0.18 * dt);
+  const damping = Math.exp(-0.16 * dt);
   state.vx *= damping;
   state.vz *= damping;
 
   const speed = Math.hypot(state.vx, state.vz);
-  const maxSpeed = 24.0;
+  const maxSpeed = 24.5;
   if (speed > maxSpeed) {
     state.vx = (state.vx / speed) * maxSpeed;
     state.vz = (state.vz / speed) * maxSpeed;
@@ -828,8 +938,8 @@ function stepPhysics(dt) {
   state.x += state.vx * dt;
   state.z += state.vz * dt;
 
-  // 1. Outer Walls (open drain at the bottom center between flippers)
-  const wallBounce = 0.65;
+  // 1. Outer Cabinet Walls
+  const wallBounce = 0.66;
   if (state.x < -hw) {
     state.x = -hw;
     if (Math.abs(state.vx) > 1.0) sound.playWallHit(Math.abs(state.vx) / 10);
@@ -845,17 +955,28 @@ function stepPhysics(dt) {
     state.vz = Math.abs(state.vz) * wallBounce;
   }
 
-  // Drain check at bottom!
+  // Drain check
   if (state.z > hh + R * 0.4) {
-    state.phase = 'drained';
     ballMesh.visible = false;
     sound.playDrain();
-    drainScoreEl.textContent = `Score: ${state.score.toLocaleString()}`;
+    if (state.ballNum < state.maxBalls) {
+      state.phase = 'drained';
+      state.ballNum++;
+      ballValEl.textContent = `${state.ballNum}/${state.maxBalls}`;
+      drainTitleEl.textContent = `Ball ${state.ballNum - 1} Lost`;
+      drainScoreEl.textContent = `Score: ${state.score.toLocaleString()}`;
+      drainSubEl.textContent = `Tap anywhere to launch Ball ${state.ballNum}`;
+    } else {
+      state.phase = 'gameover';
+      drainTitleEl.textContent = 'Game Over';
+      drainScoreEl.textContent = `Final Score: ${state.score.toLocaleString()}`;
+      drainSubEl.textContent = 'Tap anywhere to play again';
+    }
     drainOverlay.classList.remove('hidden');
     return;
   }
 
-  // 2. Static Guide Rails & Arch Deflectors
+  // 2. Guide Rails & Arch Deflectors
   for (const seg of wallSegments) {
     const cp = closestPointOnSegment(state.x, state.z, seg.x1, seg.z1, seg.x2, seg.z2);
     const dx = state.x - cp.x;
@@ -876,7 +997,45 @@ function stepPhysics(dt) {
     }
   }
 
-  // 3. Glowing Slingshots (extra kick!)
+  // 3. Alien Shield Standup Targets (all 3 -> OVERDRIVE 2X!)
+  for (const t of shieldTargets) {
+    const dx = state.x - t.x;
+    const dz = Math.max(-t.halfZ, Math.min(t.halfZ, state.z - t.z));
+    const nearZ = t.z + dz;
+    const dist = Math.hypot(dx, state.z - nearZ);
+    if (dist < R + 0.14) {
+      t.flash = 1.0;
+      if (!t.hit) {
+        t.hit = true;
+        t.mat.color.setHex(0x39ff6a);
+        t.mat.emissive.setHex(0x39ff6a);
+        t.mat.emissiveIntensity = 2.6;
+        addScore(150);
+        sound.playTarget();
+
+        if (shieldTargets.every((st) => st.hit)) {
+          state.multiplier = 2;
+          state.overdriveTimer = 15.0;
+          multValEl.textContent = '2X';
+          multPillEl.classList.remove('hidden');
+          addScore(400);
+          sound.playBonus();
+          showCallout('OVERDRIVE 2X!');
+          for (const b of bumpers) b.flash = 1.0;
+          setTimeout(() => {
+            for (const st of shieldTargets) {
+              st.hit = false;
+              st.mat.color.setHex(0xff2e93);
+              st.mat.emissive.setHex(0xff2e93);
+              st.mat.emissiveIntensity = 1.4;
+            }
+          }, 1200);
+        }
+      }
+    }
+  }
+
+  // 4. Glowing Plasma Slingshots
   for (const s of slingshots) {
     const cp = closestPointOnSegment(state.x, state.z, s.x1, s.z1, s.x2, s.z2);
     const dx = state.x - cp.x;
@@ -890,7 +1049,7 @@ function stepPhysics(dt) {
       state.z += nz * (minDist - dist);
       const vn = state.vx * nx + state.vz * nz;
       if (vn < 0) {
-        const kick = Math.max(12.5, -vn * 1.45);
+        const kick = Math.max(13.0, -vn * 1.45);
         state.vx += nx * (kick - vn);
         state.vz += nz * (kick - vn);
         s.flash = 1.0;
@@ -900,7 +1059,7 @@ function stepPhysics(dt) {
     }
   }
 
-  // 4. Glowing Pop Bumpers
+  // 5. Glowing UFO Pop Bumpers
   for (const b of bumpers) {
     const dx = state.x - b.x;
     const dz = state.z - b.z;
@@ -911,16 +1070,16 @@ function stepPhysics(dt) {
       const nz = dz / dist;
       state.x = b.x + nx * (minDist + 0.01);
       state.z = b.z + nz * (minDist + 0.01);
-      const kickSpeed = Math.max(14.5, Math.hypot(state.vx, state.vz) * 1.12);
+      const kickSpeed = Math.max(14.8, Math.hypot(state.vx, state.vz) * 1.12);
       state.vx = nx * kickSpeed;
       state.vz = nz * kickSpeed;
       b.flash = 1.0;
       addScore(b.points);
-      sound.playBumper(b.pitch);
+      sound.playUFOBumper(b.pitch);
     }
   }
 
-  // 5. Flippers (swept capsule + angular velocity launch impulse!)
+  // 6. Flippers (swept capsule + angular velocity launch)
   for (const f of flippers) {
     const x1 = f.pivotX;
     const z1 = f.pivotZ;
@@ -939,7 +1098,6 @@ function stepPhysics(dt) {
       state.x += nx * (minDist - dist + 0.005);
       state.z += nz * (minDist - dist + 0.005);
 
-      // Flipper tangential velocity at exact contact radius
       const rx = cp.x - x1;
       const rz = cp.z - z1;
       const vFlipX = -f.omega * rz;
@@ -950,23 +1108,22 @@ function stepPhysics(dt) {
       const relVn = relVx * nx + relVz * nz;
 
       if (relVn < 0) {
-        const restitution = Math.abs(f.omega) > 2.0 ? 0.78 : 0.42;
+        const restitution = Math.abs(f.omega) > 2.0 ? 0.8 : 0.42;
         state.vx -= (1 + restitution) * relVn * nx;
         state.vz -= (1 + restitution) * relVn * nz;
 
-        // Extra crisp upward snap boost when actively flipping upward!
         const flippingUp = (f.side === -1 && f.omega < -4) || (f.side === 1 && f.omega > 4);
         if (flippingUp) {
           const lever = 0.55 + cp.t * 0.85;
-          state.vx += nx * 4.5 * lever;
-          state.vz += nz * 5.8 * lever - 2.5 * lever;
+          state.vx += nx * 4.8 * lever;
+          state.vz += nz * 6.0 * lever - 2.6 * lever;
           sound.playWallHit(0.9);
         }
       }
     }
   }
 
-  // 6. Top Rollover Light Lanes
+  // 7. Top Warp Rollover Lanes
   for (const r of rollovers) {
     if (r.cooldown > 0) r.cooldown -= dt;
     const dist = Math.hypot(state.x - r.x, state.z - r.z);
@@ -974,27 +1131,27 @@ function stepPhysics(dt) {
       r.cooldown = 0.45;
       if (!r.lit) {
         r.lit = true;
-        r.mat.emissiveIntensity = 2.4;
+        r.mat.emissiveIntensity = 3.0;
         addScore(50);
         sound.playRollover();
 
-        // Check if all 3 lanes are lit -> +500 BONUS!
         if (rollovers.every((lane) => lane.lit)) {
           addScore(500);
           sound.playBonus();
+          showCallout('WARP BONUS +500!');
           for (const b of bumpers) b.flash = 1.0;
           setTimeout(() => {
             for (const lane of rollovers) {
               lane.lit = false;
-              lane.mat.emissiveIntensity = 0.35;
+              lane.mat.emissiveIntensity = 0.55;
             }
-          }, 900);
+          }, 950);
         }
       }
     }
   }
 
-  // Physical ball roll rotation
+  // Physical steel ball roll rotation
   const moveX = state.x - prevX;
   const moveZ = state.z - prevZ;
   const moveDist = Math.hypot(moveX, moveZ);
@@ -1005,105 +1162,54 @@ function stepPhysics(dt) {
   }
 }
 
-// Live Half-Float Camera HDRI + Brushed Aluminum Mirror Reflection + Bumper Light Decay
-function updateDynamicLighting(nowMs, dt) {
-  // Decay bumper & slingshot hit flashes
+// Dynamic Neon Arcade Light Show & Bumper Flash Decay
+function updateArcadeLights(nowMs, dt) {
+  // Overdrive 2X countdown
+  if (state.overdriveTimer > 0) {
+    state.overdriveTimer = Math.max(0, state.overdriveTimer - dt);
+    if (state.overdriveTimer === 0) {
+      state.multiplier = 1;
+      multPillEl.classList.add('hidden');
+    }
+  }
+
+  const pulse = Math.sin(nowMs * 0.005) * 0.5 + 0.5;
+  const overdriveBoost = state.overdriveTimer > 0 ? 1.15 : 0;
+
+  if (coreRingMat) {
+    coreRingMat.emissiveIntensity = 0.95 + pulse * 0.9 + overdriveBoost;
+  }
+  for (let i = 0; i < sideStripMats.length; i++) {
+    const wave = Math.sin(nowMs * 0.004 + i * Math.PI) * 0.5 + 0.5;
+    sideStripMats[i].emissiveIntensity = 1.25 + wave * 0.7 + overdriveBoost * 0.8;
+  }
+
   for (const b of bumpers) {
     if (b.flash > 0) {
-      b.flash = Math.max(0, b.flash - dt * 4.8);
-      const pop = 1 + b.flash * 0.16;
-      b.group.scale.set(pop, 1 + b.flash * 0.12, pop);
-      b.glowMat.emissiveIntensity = 0.9 + b.flash * 3.2;
-      if (b.light) b.light.intensity = 1.4 + b.flash * 6.5;
+      b.flash = Math.max(0, b.flash - dt * 4.6);
+    }
+    const pop = 1 + b.flash * 0.16;
+    b.group.scale.set(pop, 1 + b.flash * 0.12, pop);
+    b.glowMat.emissiveIntensity = 1.35 + pulse * 0.35 + b.flash * 3.8 + overdriveBoost * 0.6;
+    if (b.light) {
+      b.light.intensity = 2.4 + pulse * 0.6 + b.flash * 8.0 + overdriveBoost * 1.4;
     }
   }
+
   for (const s of slingshots) {
-    if (s.flash > 0) {
-      s.flash = Math.max(0, s.flash - dt * 5.2);
-      s.mat.emissiveIntensity = 0.85 + s.flash * 2.8;
-    }
+    if (s.flash > 0) s.flash = Math.max(0, s.flash - dt * 5.0);
+    s.mat.emissiveIntensity = 1.3 + s.flash * 3.2;
   }
 
-  let baseLightX = -4.5;
-  let baseLightZ = -5.5;
-  let baseBright = 0.55;
-  let peakBright = 0.72;
-
-  if (roomLight.active) {
-    const hdriUpdated = roomLight.update(nowMs);
-    syncMirrorUVs(state.tiltX, state.tiltZ);
-    if (deckMaterial.map !== roomLight.mirrorTexture) {
-      deckMaterial.map = roomLight.mirrorTexture;
-      deckMaterial.needsUpdate = true;
-    }
-
-    baseLightX = roomLight.dirX * 11.5;
-    baseLightZ = roomLight.dirY * 12.5;
-    baseBright = roomLight.brightness;
-    peakBright = roomLight.peakLuminance;
-
-    keyLight.color.copy(roomLight.keyColor);
-    hemiLight.color.copy(roomLight.ambientColor);
-    fillLight.color.copy(roomLight.ambientColor);
-
-    const cssColor = `#${roomLight.keyColor.getHexString()}`;
-    lightDot.style.background = cssColor;
-    lightDot.style.boxShadow = `0 0 10px ${cssColor}`;
-
-    if (hdriUpdated) {
-      const nextRT = pmremGenerator.fromEquirectangular(roomLight.envTexture);
-      if (liveEnvRT) liveEnvRT.dispose();
-      liveEnvRT = nextRT;
-      scene.environment = liveEnvRT.texture;
-    }
-
-    scene.environmentIntensity = THREE.MathUtils.clamp(0.42 + baseBright * 0.68, 0.35, 1.15);
-  } else {
-    scene.environmentIntensity = 0.85;
-    lightDot.style.background = '#e8c494';
-    lightDot.style.boxShadow = '0 0 6px rgba(232, 196, 148, 0.5)';
-  }
-
-  const tiltMag = Math.min(1.0, Math.hypot(state.tiltX, state.tiltZ));
-  const targetLightX = baseLightX - state.tiltX * 5.8;
-  const targetLightZ = baseLightZ - state.tiltZ * 5.8;
-  const targetLightY = Math.max(11.0, 15.5 + peakBright * 2.0 - tiltMag * 1.8);
-
-  keyLight.position.x += (targetLightX - keyLight.position.x) * 0.14;
-  keyLight.position.z += (targetLightZ - keyLight.position.z) * 0.14;
-  keyLight.position.y += (targetLightY - keyLight.position.y) * 0.14;
-
-  if (roomLight.active) {
-    keyLight.intensity = 0.48 + peakBright * 0.92;
-    hemiLight.intensity = 0.08 + baseBright * 0.16;
-    fillLight.intensity = 0.05 + baseBright * 0.10;
-  } else {
-    keyLight.intensity = 1.35;
-    hemiLight.intensity = 0.28;
-    fillLight.intensity = 0.16;
-  }
-
-  fillLight.position.set(-keyLight.position.x * 0.7, 10.5, -keyLight.position.z * 0.7);
-
+  // Subtle tilt reflection shift on glossy playfield & steel ball
   if (scene.environmentRotation) {
-    scene.environmentRotation.set(state.tiltZ * 0.38, 0, -state.tiltX * 0.38);
+    scene.environmentRotation.set(state.tiltZ * 0.35, 0, -state.tiltX * 0.35);
   }
+  keyLight.position.set(-4.5 - state.tiltX * 4.5, 16, -6.5 - state.tiltZ * 4.5);
 }
 
-// UI & Permissions
-async function enableRoomCamera() {
-  const ok = await roomLight.start();
-  if (ok) {
-    camLabel.textContent = 'Room Light';
-  } else {
-    camLabel.textContent = 'Studio Light';
-    scene.environment = studioEnvRT.texture;
-    deckMaterial.map = brushedAluminum.fallbackMap;
-    deckMaterial.needsUpdate = true;
-  }
-}
-
-async function requestSensorsAndStart() {
+// Start & Drain Button Handlers
+async function handleStart() {
   sound.unlock();
 
   if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
@@ -1112,17 +1218,9 @@ async function requestSensorsAndStart() {
       if (res === 'granted') {
         window.addEventListener('deviceorientation', handleOrientation);
       }
-    } catch (err) {
-      console.warn('DeviceOrientation permission error:', err);
-    }
+    } catch {}
   } else if ('DeviceOrientationEvent' in window) {
     window.addEventListener('deviceorientation', handleOrientation);
-  }
-
-  if (useCameraCheck.checked) {
-    await enableRoomCamera();
-  } else {
-    camLabel.textContent = 'Studio Light';
   }
 
   if ('wakeLock' in navigator) {
@@ -1134,54 +1232,28 @@ async function requestSensorsAndStart() {
   leftFlipZone.classList.remove('hidden');
   rightFlipZone.classList.remove('hidden');
   state.needsAutoZero = true;
-  launchBall(true);
+  startNewGame();
 }
 
-startBtn.addEventListener('click', requestSensorsAndStart);
+startBtn.addEventListener('click', handleStart);
 
 drainOverlay.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   sound.unlock();
-  if (state.phase === 'drained') {
-    launchBall(true);
-  }
+  if (state.phase === 'drained') launchBall();
+  else if (state.phase === 'gameover') startNewGame();
 });
 
-calBtn.addEventListener('click', () => {
-  if (state.hasDeviceTilt) {
-    state.zeroBeta = state.rawBeta;
-    state.zeroGamma = state.rawGamma;
-  }
-  calBtn.textContent = 'Zeroed!';
-  setTimeout(() => (calBtn.textContent = 'Zero'), 900);
-});
+// Preview ball position behind start overlay
+ballMesh.position.set(0, BOARD.ballRadius, activeHeight * 0.1);
 
-camBtn.addEventListener('click', async () => {
-  if (roomLight.active) {
-    roomLight.stop();
-    scene.environment = studioEnvRT.texture;
-    deckMaterial.map = brushedAluminum.fallbackMap;
-    deckMaterial.needsUpdate = true;
-    keyLight.color.setHex(0xfff0dd);
-    hemiLight.color.setHex(0xffe8cc);
-    fillLight.color.setHex(0xcfe4ff);
-    camLabel.textContent = 'Studio Light';
-  } else {
-    await enableRoomCamera();
-  }
-});
-
-// Initial ball rest position for background preview
-ballMesh.position.set(0, BOARD.ballRadius, -activeHeight * 0.2);
-
-// Main Animation Loop
+// Main 60fps Animation Loop
 let lastTime = performance.now();
 function animate(now) {
   requestAnimationFrame(animate);
   const frameDt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
 
-  // 8 substeps per frame for fast, tunnel-free pinball & flipper physics
   const subSteps = 8;
   const subDt = frameDt / subSteps;
   for (let i = 0; i < subSteps; i++) {
@@ -1192,15 +1264,15 @@ function animate(now) {
   contactShadow.position.set(state.x, 0.008, state.z);
   contactShadow.visible = ballMesh.visible;
 
-  // Accurate off-axis 3D box parallax (outer frame stays 100% locked to screen edges)
-  const targetEyeX = -state.tiltX * 3.1;
-  const targetEyeZ = -state.tiltZ * 3.1;
+  // Accurate off-axis 3D box parallax (cabinet frame stays 100% locked to screen edges)
+  const targetEyeX = -state.tiltX * 2.8;
+  const targetEyeZ = -state.tiltZ * 2.8;
   smoothEyeX += (targetEyeX - smoothEyeX) * 0.14;
   smoothEyeZ += (targetEyeZ - smoothEyeZ) * 0.14;
   updateOffAxisCamera(smoothEyeX, smoothEyeZ);
 
-  updateDynamicLighting(now, frameDt);
-  renderer.render(scene, camera);
+  updateArcadeLights(now, frameDt);
+  composer.render();
 }
 
 requestAnimationFrame(animate);

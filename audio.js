@@ -1,6 +1,7 @@
 /**
- * Procedural tactile pinball sound effects using Web Audio API:
- * flipper solenoid clack, bumper bell chimes, slingshot thwack, rollover ding, bonus fanfare.
+ * Classic Sci-Fi / Alien Arcade Pinball Web Audio Synthesizer:
+ * solenoid flipper clacks, UFO plasma bumper warbles, laser slingshots,
+ * warp-lane synth arpeggios, overdrive chord, and tractor-beam drain.
  */
 export class SoundEngine {
   constructor() {
@@ -23,34 +24,33 @@ export class SoundEngine {
   playWallHit(intensity = 0.5) {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
-    if (now - this.lastHitTime < 0.04) return;
+    if (now - this.lastHitTime < 0.035) return;
     this.lastHitTime = now;
 
-    const gainVal = Math.min(0.32, Math.max(0.03, intensity * 0.25));
+    const gainVal = Math.min(0.28, Math.max(0.03, intensity * 0.22));
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(210 + Math.random() * 50, now);
-    osc.frequency.exponentialRampToValueAtTime(80, now + 0.055);
+    osc.frequency.setValueAtTime(240 + Math.random() * 60, now);
+    osc.frequency.exponentialRampToValueAtTime(90, now + 0.045);
     gain.gain.setValueAtTime(gainVal, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
     osc.connect(gain);
     gain.connect(this.ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.065);
+    osc.stop(now + 0.055);
   }
 
   playFlipper(up = true) {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
-    // Crisp mechanical solenoid thump + click
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(up ? 260 : 140, now);
-    osc.frequency.exponentialRampToValueAtTime(up ? 70 : 52, now + 0.055);
-    gain.gain.setValueAtTime(up ? 0.28 : 0.12, now);
+    osc.frequency.setValueAtTime(up ? 280 : 145, now);
+    osc.frequency.exponentialRampToValueAtTime(up ? 68 : 48, now + 0.055);
+    gain.gain.setValueAtTime(up ? 0.3 : 0.12, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
     osc.connect(gain);
     gain.connect(this.ctx.destination);
@@ -58,36 +58,38 @@ export class SoundEngine {
     osc.stop(now + 0.065);
   }
 
-  playBumper(pitchIndex = 0) {
+  playUFOBumper(pitchIndex = 0) {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
-    const freqs = [587.33, 698.46, 880.0, 1046.5];
+    const freqs = [523.25, 659.25, 783.99, 987.77];
     const base = freqs[pitchIndex % freqs.length];
 
-    // Mechanical pop
+    // Mechanical solenoid pop
     const pop = this.ctx.createOscillator();
     const popGain = this.ctx.createGain();
     pop.type = 'triangle';
-    pop.frequency.setValueAtTime(320, now);
-    pop.frequency.exponentialRampToValueAtTime(85, now + 0.06);
-    popGain.gain.setValueAtTime(0.3, now);
-    popGain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+    pop.frequency.setValueAtTime(340, now);
+    pop.frequency.exponentialRampToValueAtTime(85, now + 0.055);
+    popGain.gain.setValueAtTime(0.28, now);
+    popGain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
     pop.connect(popGain);
     popGain.connect(this.ctx.destination);
     pop.start(now);
-    pop.stop(now + 0.07);
+    pop.stop(now + 0.065);
 
-    // Classic arcade bell chime
-    const bell = this.ctx.createOscillator();
-    const bellGain = this.ctx.createGain();
-    bell.type = 'sine';
-    bell.frequency.setValueAtTime(base, now);
-    bellGain.gain.setValueAtTime(0.22, now);
-    bellGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-    bell.connect(bellGain);
-    bellGain.connect(this.ctx.destination);
-    bell.start(now);
-    bell.stop(now + 0.25);
+    // Classic sci-fi alien UFO laser chime
+    const synth = this.ctx.createOscillator();
+    const synthGain = this.ctx.createGain();
+    synth.type = 'sine';
+    synth.frequency.setValueAtTime(base * 1.15, now);
+    synth.frequency.exponentialRampToValueAtTime(base, now + 0.06);
+    synth.frequency.exponentialRampToValueAtTime(base * 1.5, now + 0.2);
+    synthGain.gain.setValueAtTime(0.2, now);
+    synthGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    synth.connect(synthGain);
+    synthGain.connect(this.ctx.destination);
+    synth.start(now);
+    synth.stop(now + 0.23);
   }
 
   playSlingshot() {
@@ -96,14 +98,30 @@ export class SoundEngine {
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(340, now);
-    osc.frequency.exponentialRampToValueAtTime(110, now + 0.08);
-    gain.gain.setValueAtTime(0.16, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    osc.frequency.setValueAtTime(480, now);
+    osc.frequency.exponentialRampToValueAtTime(140, now + 0.09);
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
     osc.connect(gain);
     gain.connect(this.ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.095);
+    osc.stop(now + 0.1);
+  }
+
+  playTarget() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(880, now);
+    osc.frequency.exponentialRampToValueAtTime(1320, now + 0.08);
+    gain.gain.setValueAtTime(0.1, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.13);
   }
 
   playRollover() {
@@ -113,24 +131,24 @@ export class SoundEngine {
     const gain = this.ctx.createGain();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(987.77, now);
-    osc.frequency.exponentialRampToValueAtTime(1318.5, now + 0.08);
-    gain.gain.setValueAtTime(0.14, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    osc.frequency.exponentialRampToValueAtTime(1480, now + 0.08);
+    gain.gain.setValueAtTime(0.15, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
     osc.connect(gain);
     gain.connect(this.ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.15);
+    osc.stop(now + 0.16);
   }
 
   playBonus() {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
-    const notes = [523.25, 659.25, 783.99, 1046.5];
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
     notes.forEach((freq, i) => {
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
-      osc.type = 'sine';
-      const t = now + i * 0.065;
+      osc.type = 'triangle';
+      const t = now + i * 0.06;
       osc.frequency.setValueAtTime(freq, t);
       gain.gain.setValueAtTime(0.16, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
@@ -147,13 +165,13 @@ export class SoundEngine {
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(210, now);
-    osc.frequency.exponentialRampToValueAtTime(55, now + 0.28);
+    osc.frequency.setValueAtTime(260, now);
+    osc.frequency.exponentialRampToValueAtTime(48, now + 0.36);
     gain.gain.setValueAtTime(0.24, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
     osc.connect(gain);
     gain.connect(this.ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.32);
+    osc.stop(now + 0.4);
   }
 }

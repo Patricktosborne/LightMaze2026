@@ -1,12 +1,12 @@
 {
-  "name": "Wooden Labyrinth 3D",
-  "short_name": "Labyrinth",
-  "description": "Photorealistic 3D wooden marble maze with iPhone tilt controls and live room-light reflection.",
+  "name": "XENO Pinball 3D",
+  "short_name": "XENO Pinball",
+  "description": "Photorealistic classic alien-themed 3D pinball machine with glowing neon lights and multi-touch flippers.",
   "start_url": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#16100c",
-  "theme_color": "#16100c",
+  "background_color": "#06090e",
+  "theme_color": "#06090e",
   "icons": [
     {
       "src": "icon.svg",
