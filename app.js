@@ -20,8 +20,6 @@ const ballValEl = document.getElementById('ball-val');
 const multPillEl = document.getElementById('mult-pill');
 const multValEl = document.getElementById('mult-val');
 const calloutEl = document.getElementById('callout');
-const leftFlipZone = document.getElementById('flipper-left-zone');
-const rightFlipZone = document.getElementById('flipper-right-zone');
 const startOverlay = document.getElementById('start-overlay');
 const startBtn = document.getElementById('start-btn');
 const drainOverlay = document.getElementById('drain-overlay');
@@ -109,21 +107,20 @@ function updateOffAxisCamera(eyeX, eyeZ) {
 }
 updateOffAxisCamera(0, 0);
 
-// Post-Processing: Optical Neon Glow via UnrealBloomPass
+// Post-Processing: Optical Neon Glow & Spark Bloom
 const composer = new EffectComposer(renderer);
-const renderPass = new RenderPass(scene, camera);
-composer.addPass(renderPass);
+composer.addPass(new RenderPass(scene, camera));
 
 const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(window.innerWidth, window.innerHeight),
-  0.54, // strength
-  0.45, // radius
-  0.72  // threshold (only bright emissive alien lights bloom)
+  0.58, // strength
+  0.46, // radius
+  0.70  // threshold
 );
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 
-// Photorealistic Arcade Studio HDRI Environment Map (PMREMGenerator)
+// Photorealistic Arcade Studio HDRI Environment Map
 const pmremGenerator = new THREE.PMREMGenerator(renderer);
 pmremGenerator.compileEquirectangularShader();
 
@@ -131,7 +128,6 @@ function createArcadeEnvMap() {
   const envScene = new THREE.Scene();
   envScene.background = new THREE.Color(0x060b12);
 
-  // Overhead cool arcade marquee light bar
   const marquee = new THREE.Mesh(
     new THREE.PlaneGeometry(14, 4),
     new THREE.MeshBasicMaterial({ color: 0xe6f8ff, side: THREE.DoubleSide })
@@ -140,7 +136,6 @@ function createArcadeEnvMap() {
   marquee.lookAt(0, 0, 0);
   envScene.add(marquee);
 
-  // Bioluminescent green neon side strip
   const leftNeon = new THREE.Mesh(
     new THREE.PlaneGeometry(14, 3),
     new THREE.MeshBasicMaterial({ color: 0x39ff88, side: THREE.DoubleSide })
@@ -149,7 +144,6 @@ function createArcadeEnvMap() {
   leftNeon.lookAt(0, 0, 0);
   envScene.add(leftNeon);
 
-  // Plasma cyan + magenta arcade cabinet bounce on right
   const rightNeon = new THREE.Mesh(
     new THREE.PlaneGeometry(14, 3),
     new THREE.MeshBasicMaterial({ color: 0x00d9ff, side: THREE.DoubleSide })
@@ -166,7 +160,6 @@ function createArcadeEnvMap() {
   backAccent.lookAt(0, 0, 0);
   envScene.add(backAccent);
 
-  // Dark metallic floor bounce
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(30, 30),
     new THREE.MeshBasicMaterial({ color: 0x0b1620, side: THREE.DoubleSide })
@@ -205,6 +198,11 @@ scene.add(keyLight);
 const rimLight = new THREE.DirectionalLight(0x39ff88, 0.38);
 rimLight.position.set(7, 8, 8);
 scene.add(rimLight);
+
+// Dynamic Laser Impact Flash PointLight
+const impactLight = new THREE.PointLight(0x66ffee, 0, 7.5, 1.8);
+impactLight.position.set(0, 0.8, 0);
+scene.add(impactLight);
 
 // PBR Photorealistic Materials
 const playfieldTex = createAlienPlayfieldTextures();
@@ -250,21 +248,6 @@ const railMaterial = new THREE.MeshPhysicalMaterial({
   envMapIntensity: 1.5,
 });
 
-const flipperBodyMaterial = new THREE.MeshPhysicalMaterial({
-  color: 0xe2eef8,
-  metalness: 0.92,
-  roughness: 0.14,
-  clearcoat: 0.8,
-  envMapIntensity: 1.5,
-});
-
-const flipperGlowMaterial = new THREE.MeshStandardMaterial({
-  color: 0x39ff6a,
-  emissive: 0x39ff6a,
-  emissiveIntensity: 1.45,
-  roughness: 0.25,
-});
-
 const wallAOMaterial = new THREE.MeshBasicMaterial({
   map: createWallAOTexture(),
   transparent: true,
@@ -286,7 +269,202 @@ function applyVerticalAO(geo, bottomShade = 0.45) {
   return geo;
 }
 
-// Mirror-Polished Steel Pinball + Contact Shadow + Subtle Ball Glow
+// ============================================================================
+// 3D INCANDESCENT METAL-ON-METAL SPARK PARTICLE SYSTEM (Zero-GC LineSegments)
+// ============================================================================
+const MAX_SPARKS = 240;
+const sparkPositions = new Float32Array(MAX_SPARKS * 2 * 3);
+const sparkColors = new Float32Array(MAX_SPARKS * 2 * 3);
+const sparkGeo = new THREE.BufferGeometry();
+sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPositions, 3));
+sparkGeo.setAttribute('color', new THREE.BufferAttribute(sparkColors, 3));
+const sparkMat = new THREE.LineBasicMaterial({
+  vertexColors: true,
+  transparent: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+});
+const sparkLines = new THREE.LineSegments(sparkGeo, sparkMat);
+sparkLines.frustumCulled = false;
+scene.add(sparkLines);
+
+const sparks = Array.from({ length: MAX_SPARKS }, () => ({
+  active: false,
+  x: 0, y: 0, z: 0,
+  vx: 0, vy: 0, vz: 0,
+  life: 0, maxLife: 0.4,
+  type: 'metal', // 'metal' (white-gold-orange) | 'plasma' (white-cyan-green)
+}));
+let sparkCursor = 0;
+
+function spawnSparks(x, z, nx, nz, count = 14, speed = 8.0, type = 'metal') {
+  for (let i = 0; i < count; i++) {
+    const s = sparks[sparkCursor];
+    sparkCursor = (sparkCursor + 1) % MAX_SPARKS;
+
+    // Fan out along collision normal + random tangential spray
+    const spreadAngle = (Math.random() - 0.5) * 1.9;
+    const cosA = Math.cos(spreadAngle);
+    const sinA = Math.sin(spreadAngle);
+    const dirX = nx * cosA - nz * sinA;
+    const dirZ = nx * sinA + nz * cosA;
+    const spd = speed * (0.35 + Math.random() * 1.15);
+
+    s.active = true;
+    s.x = x + (Math.random() - 0.5) * 0.08;
+    s.y = 0.22 + Math.random() * 0.25;
+    s.z = z + (Math.random() - 0.5) * 0.08;
+    s.vx = dirX * spd;
+    s.vy = 2.6 + Math.random() * 5.2;
+    s.vz = dirZ * spd;
+    s.maxLife = 0.22 + Math.random() * 0.32;
+    s.life = s.maxLife;
+    s.type = type;
+  }
+}
+
+function updateSparks(dt) {
+  let anyActive = false;
+  for (let i = 0; i < MAX_SPARKS; i++) {
+    const s = sparks[i];
+    const pIdx = i * 6;
+    if (!s.active) {
+      sparkPositions[pIdx] = sparkPositions[pIdx + 3] = 0;
+      sparkPositions[pIdx + 1] = sparkPositions[pIdx + 4] = -10;
+      sparkPositions[pIdx + 2] = sparkPositions[pIdx + 5] = 0;
+      continue;
+    }
+
+    anyActive = true;
+    s.life -= dt;
+    if (s.life <= 0) {
+      s.active = false;
+      sparkPositions[pIdx + 1] = sparkPositions[pIdx + 4] = -10;
+      continue;
+    }
+
+    // Ballistic spark physics with playfield bounce
+    s.vy -= 22.0 * dt;
+    const drag = Math.exp(-2.4 * dt);
+    s.vx *= drag;
+    s.vz *= drag;
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    s.z += s.vz * dt;
+
+    if (s.y < 0.03) {
+      s.y = 0.03;
+      s.vy = Math.abs(s.vy) * 0.42;
+      s.vx *= 0.8;
+      s.vz *= 0.8;
+    }
+
+    const t = s.life / s.maxLife; // 1 -> 0
+    const tailScale = 0.035 + 0.02 * t;
+
+    // Head
+    sparkPositions[pIdx] = s.x;
+    sparkPositions[pIdx + 1] = s.y;
+    sparkPositions[pIdx + 2] = s.z;
+    // Velocity-stretched glowing tail
+    sparkPositions[pIdx + 3] = s.x - s.vx * tailScale;
+    sparkPositions[pIdx + 4] = Math.max(0.02, s.y - s.vy * tailScale);
+    sparkPositions[pIdx + 5] = s.z - s.vz * tailScale;
+
+    // HDR blackbody cooling colors (>1.0 triggers UnrealBloomPass!)
+    let hr, hg, hb;
+    if (s.type === 'plasma') {
+      hr = (0.4 + 2.2 * t * t) * t;
+      hg = (2.4 + 1.2 * t) * t;
+      hb = (2.2 + 1.4 * t) * t;
+    } else {
+      // Welding metal spark: incandescent white-yellow -> molten amber -> cherry red
+      hr = (2.2 + 1.8 * t) * t;
+      hg = (0.65 + 2.4 * t * t) * t;
+      hb = (0.1 + 1.9 * t * t * t) * t;
+    }
+
+    sparkColors[pIdx] = hr;
+    sparkColors[pIdx + 1] = hg;
+    sparkColors[pIdx + 2] = hb;
+    sparkColors[pIdx + 3] = hr * 0.3;
+    sparkColors[pIdx + 4] = hg * 0.22;
+    sparkColors[pIdx + 5] = hb * 0.15;
+  }
+
+  if (anyActive) {
+    sparkGeo.attributes.position.needsUpdate = true;
+    sparkGeo.attributes.color.needsUpdate = true;
+  }
+}
+
+// ============================================================================
+// BLOOMING LASER BEAM VISUALS
+// ============================================================================
+const activeBeams = [];
+const beamCoreGeo = new THREE.CylinderGeometry(0.055, 0.055, 1, 8);
+beamCoreGeo.rotateX(Math.PI / 2); // Align along +Z for lookAt
+const beamGlowGeo = new THREE.CylinderGeometry(0.16, 0.16, 1, 10);
+beamGlowGeo.rotateX(Math.PI / 2);
+
+function spawnLaserBeam(x1, z1, x2, z2, hitBall) {
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  const len = Math.max(0.2, Math.hypot(dx, dz));
+  const y = 0.38;
+
+  const group = new THREE.Group();
+  group.position.set((x1 + x2) / 2, y, (z1 + z2) / 2);
+  group.lookAt(x2, y, z2);
+
+  const coreMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(2.8, 3.6, 3.2), // HDR white-cyan core
+    transparent: true,
+    opacity: 1.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const glowColor = hitBall ? new THREE.Color(0.4, 3.2, 1.8) : new THREE.Color(0.2, 2.4, 2.8);
+  const glowMat = new THREE.MeshBasicMaterial({
+    color: glowColor,
+    transparent: true,
+    opacity: 0.72,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+
+  const core = new THREE.Mesh(beamCoreGeo, coreMat);
+  core.scale.set(1, 1, len);
+  group.add(core);
+
+  const glow = new THREE.Mesh(beamGlowGeo, glowMat);
+  glow.scale.set(1, 1, len);
+  group.add(glow);
+
+  scene.add(group);
+  activeBeams.push({ group, coreMat, glowMat, life: 0.16, maxLife: 0.16 });
+}
+
+function updateLaserBeams(dt) {
+  for (let i = activeBeams.length - 1; i >= 0; i--) {
+    const b = activeBeams[i];
+    b.life -= dt;
+    if (b.life <= 0) {
+      scene.remove(b.group);
+      b.coreMat.dispose();
+      b.glowMat.dispose();
+      activeBeams.splice(i, 1);
+    } else {
+      const t = b.life / b.maxLife;
+      b.coreMat.opacity = t;
+      b.glowMat.opacity = t * 0.72;
+      b.group.scale.x = 0.4 + t * 0.85;
+      b.group.scale.y = 0.4 + t * 0.85;
+    }
+  }
+}
+
+// Mirror-Polished Steel Pinball + Contact Shadow
 const ballMesh = new THREE.Mesh(
   new THREE.SphereGeometry(BOARD.ballRadius, 40, 32),
   chromeMaterial
@@ -318,9 +496,24 @@ let slingshots = [];
 let wallSegments = [];
 let rollovers = [];
 let shieldTargets = [];
-let flippers = [];
 let sideStripMats = [];
 let coreRingMat = null;
+
+// Stationary Bottom Laser Cannon State
+const cannon = {
+  x: 0,
+  z: 0,
+  baseRadius: 0.68,
+  aimAngle: -Math.PI / 2, // pointing straight up (-Z)
+  targetAngle: -Math.PI / 2,
+  recoil: 0,
+  muzzleFlash: 0,
+  lastFireTime: 0,
+  turretGroup: null,
+  barrelGroup: null,
+  coreMat: null,
+  muzzleLight: null,
+};
 
 function disposeGroup(group) {
   group.traverse((obj) => {
@@ -335,10 +528,7 @@ function addSegmentVisual(parent, x1, z1, x2, z2, radius, height, material, cast
   const len = Math.hypot(dx, dz);
   const angle = Math.atan2(dz, dx);
 
-  const mesh = new THREE.Mesh(
-    new THREE.BoxGeometry(len, height, radius * 2),
-    material
-  );
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(len, height, radius * 2), material);
   mesh.position.set((x1 + x2) / 2, height / 2, (z1 + z2) / 2);
   mesh.rotation.y = -angle;
   mesh.castShadow = castShadow;
@@ -365,7 +555,6 @@ function buildAlienPinballTable() {
   wallSegments = [];
   rollovers = [];
   shieldTargets = [];
-  flippers = [];
   sideStripMats = [];
 
   const hw = BOARD.width / 2;
@@ -376,10 +565,8 @@ function buildAlienPinballTable() {
   const baseY = -BOARD.thickness;
 
   // 1. High-Gloss Lacquered Alien Playfield Deck
-  const deckGeo = new THREE.PlaneGeometry(BOARD.width, activeHeight);
-  const deckMesh = new THREE.Mesh(deckGeo, playfieldMaterial);
+  const deckMesh = new THREE.Mesh(new THREE.PlaneGeometry(BOARD.width, activeHeight), playfieldMaterial);
   deckMesh.rotation.x = -Math.PI / 2;
-  deckMesh.position.y = 0;
   deckMesh.receiveShadow = true;
   tableGroup.add(deckMesh);
 
@@ -410,7 +597,7 @@ function buildAlienPinballTable() {
   rightRail.receiveShadow = true;
   tableGroup.add(rightRail);
 
-  // Glowing Neon Under-Cabinet LED Strips along Left & Right Rails
+  // Glowing Neon Under-Cabinet LED Strips
   for (const [side, col] of [[-1, 0x39ff6a], [1, 0x00e5ff]]) {
     const stripMat = new THREE.MeshStandardMaterial({
       color: col,
@@ -424,7 +611,7 @@ function buildAlienPinballTable() {
     tableGroup.add(strip);
   }
 
-  // Perimeter Ambient Occlusion along cabinet rails
+  // Perimeter Ambient Occlusion
   const frameAO = 0.58;
   const aoY = 0.004;
   const topAO = new THREE.Mesh(new THREE.PlaneGeometry(frameAO, BOARD.width), wallAOMaterial);
@@ -455,14 +642,14 @@ function buildAlienPinballTable() {
   ];
   for (const seg of archSegments) {
     addSegmentVisual(tableGroup, seg.x1, seg.z1, seg.x2, seg.z2, 0.16, 0.72, railMaterial);
-    wallSegments.push({ ...seg, r: 0.16, bounce: 0.75 });
+    wallSegments.push({ ...seg, r: 0.16, bounce: 0.78 });
   }
 
-  // 4. Top Glowing Warp Rollover Lanes (3 neon cyan/green inserts)
+  // 4. Top Glowing Warp Rollover Lanes
   const laneZ = -hh * 0.73;
   const laneXs = [-1.45, 0, 1.45];
   for (const divX of [-2.2, -0.72, 0.72, 2.2]) {
-    const seg = { x1: divX, z1: laneZ - 0.65, x2: divX, z2: laneZ + 0.65, r: 0.11, bounce: 0.7 };
+    const seg = { x1: divX, z1: laneZ - 0.65, x2: divX, z2: laneZ + 0.65, r: 0.11, bounce: 0.72 };
     addSegmentVisual(tableGroup, seg.x1, seg.z1, seg.x2, seg.z2, seg.r, 0.52, railMaterial);
     wallSegments.push(seg);
   }
@@ -505,13 +692,11 @@ function buildAlienPinballTable() {
     const group = new THREE.Group();
     group.position.set(b.x, 0, b.z);
 
-    // Contact AO disc
     const ao = new THREE.Mesh(new THREE.PlaneGeometry(b.r * 3.2, b.r * 3.2), contactShadowMat);
     ao.rotation.x = -Math.PI / 2;
     ao.position.y = 0.005;
     group.add(ao);
 
-    // Lower chrome pedestal skirt
     const skirt = new THREE.Mesh(
       new THREE.CylinderGeometry(b.r * 0.82, b.r * 1.0, 0.24, 28),
       chromeMaterial
@@ -520,7 +705,6 @@ function buildAlienPinballTable() {
     skirt.castShadow = true;
     group.add(skirt);
 
-    // Glowing Alien Plasma Energy Ring
     const glowMat = new THREE.MeshStandardMaterial({
       color: b.color,
       emissive: b.color,
@@ -537,7 +721,6 @@ function buildAlienPinballTable() {
     group.add(saucerRim);
 
     if (b.isUFO) {
-      // Flying Saucer Metallic Disc + Glassy Upper Dome + Core Pip
       const upperDisc = new THREE.Mesh(
         new THREE.CylinderGeometry(b.r * 0.56, b.r * 0.98, 0.16, 28),
         chromeMaterial
@@ -581,7 +764,7 @@ function buildAlienPinballTable() {
     });
   }
 
-  // 7. 3 Alien Shield Standup Targets along Upper-Left & Upper-Right Walls (triggers OVERDRIVE 2X!)
+  // 7. 3 Alien Shield Standup Targets
   const targetCoords = [
     { x: -hw + 0.18, z: -hh * 0.36 },
     { x: -hw + 0.18, z: -hh * 0.14 },
@@ -601,10 +784,10 @@ function buildAlienPinballTable() {
     shieldTargets.push({ x: t.x, z: t.z, halfZ: 0.45, mat, hit: false, flash: 0 });
   }
 
-  // 8. Glowing Plasma Slingshots above the flippers
+  // 8. Glowing Plasma Slingshots
   const slingSpecs = [
-    { x1: -3.25, z1: hh * 0.36, x2: -2.05, z2: hh * 0.56, color: 0x39ff6a },
-    { x1: 3.25, z1: hh * 0.36, x2: 2.05, z2: hh * 0.56, color: 0x00e5ff },
+    { x1: -3.35, z1: hh * 0.36, x2: -2.20, z2: hh * 0.55, color: 0x39ff6a },
+    { x1: 3.35, z1: hh * 0.36, x2: 2.20, z2: hh * 0.55, color: 0x00e5ff },
   ];
   for (const s of slingSpecs) {
     const mat = new THREE.MeshStandardMaterial({
@@ -617,94 +800,119 @@ function buildAlienPinballTable() {
     slingshots.push({ ...s, r: 0.15, mat, flash: 0 });
   }
 
-  // 9. Stainless Steel Funnel Guide Rails -> directly to Flipper Pivots
-  const flipperPivotX = 2.25;
-  const flipperPivotZ = hh * 0.75;
+  // 9. Lower Side Funnel Rails (leaving two drain chutes on left & right of the laser cannon)
   const guideRails = [
-    { x1: -hw, z1: hh * 0.55, x2: -flipperPivotX, z2: flipperPivotZ },
-    { x1: hw, z1: hh * 0.55, x2: flipperPivotX, z2: flipperPivotZ },
+    { x1: -hw, z1: hh * 0.56, x2: -2.65, z2: hh * 0.82 },
+    { x1: hw, z1: hh * 0.56, x2: 2.65, z2: hh * 0.82 },
   ];
   for (const g of guideRails) {
     addSegmentVisual(tableGroup, g.x1, g.z1, g.x2, g.z2, 0.17, 0.64, railMaterial);
-    wallSegments.push({ ...g, r: 0.17, bounce: 0.48 });
+    wallSegments.push({ ...g, r: 0.17, bounce: 0.62 });
   }
 
-  // 10. Left & Right Chrome + Neon-Green Flippers
-  const flipperLen = 1.90;
-  const flipperR = 0.20;
+  // 10. STATIONARY BOTTOM 3D ALIEN LASER CANNON
+  cannon.x = 0;
+  cannon.z = hh - 0.55;
+  const cannonRoot = new THREE.Group();
+  cannonRoot.position.set(cannon.x, 0, cannon.z);
 
-  function createFlipper(side) {
-    const pivotX = side * flipperPivotX;
-    const pivotZ = flipperPivotZ;
-    const restAngle = side === -1 ? 0.46 : Math.PI - 0.46;
-    const activeAngle = side === -1 ? -0.54 : Math.PI + 0.54;
+  // Armored octagonal chrome/titanium pedestal
+  const pedAO = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 2.4), contactShadowMat);
+  pedAO.rotation.x = -Math.PI / 2;
+  pedAO.position.y = 0.006;
+  cannonRoot.add(pedAO);
 
-    const pivotGroup = new THREE.Group();
-    pivotGroup.position.set(pivotX, 0, pivotZ);
-
-    const bolt = new THREE.Mesh(
-      new THREE.CylinderGeometry(flipperR * 1.18, flipperR * 1.18, 0.58, 22),
-      chromeMaterial
-    );
-    bolt.position.y = 0.29;
-    bolt.castShadow = true;
-    pivotGroup.add(bolt);
-
-    // Chrome inner flipper body
-    const body = new THREE.Mesh(
-      new THREE.BoxGeometry(flipperLen, 0.46, flipperR * 1.55),
-      flipperBodyMaterial
-    );
-    body.position.set(flipperLen / 2, 0.25, 0);
-    body.castShadow = true;
-    body.receiveShadow = true;
-    pivotGroup.add(body);
-
-    // Glowing alien neon rubber edge strip along the top of the flipper
-    const neonStrip = new THREE.Mesh(
-      new THREE.BoxGeometry(flipperLen * 0.88, 0.08, flipperR * 0.6),
-      flipperGlowMaterial
-    );
-    neonStrip.position.set(flipperLen * 0.5, 0.50, 0);
-    pivotGroup.add(neonStrip);
-
-    const tip = new THREE.Mesh(
-      new THREE.CylinderGeometry(flipperR * 0.85, flipperR * 0.85, 0.46, 16),
-      flipperBodyMaterial
-    );
-    tip.position.set(flipperLen, 0.25, 0);
-    tip.castShadow = true;
-    pivotGroup.add(tip);
-
-    pivotGroup.rotation.y = -restAngle;
-    tableGroup.add(pivotGroup);
-
-    return {
-      side,
-      pivotX,
-      pivotZ,
-      len: flipperLen,
-      r: flipperR,
-      restAngle,
-      activeAngle,
-      angle: restAngle,
-      omega: 0,
-      pressed: false,
-      group: pivotGroup,
-    };
-  }
-
-  flippers.push(createFlipper(-1));
-  flippers.push(createFlipper(1));
-
-  // Subtle dark drain well at bottom center
-  const drainWell = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.9, 1.1),
-    new THREE.MeshBasicMaterial({ color: 0x020408, transparent: true, opacity: 0.82 })
+  const basePedestal = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.68, 0.84, 0.34, 8),
+    cabinetMaterial
   );
-  drainWell.rotation.x = -Math.PI / 2;
-  drainWell.position.set(0, 0.003, hh - 0.35);
-  tableGroup.add(drainWell);
+  basePedestal.position.y = 0.17;
+  basePedestal.castShadow = true;
+  basePedestal.receiveShadow = true;
+  cannonRoot.add(basePedestal);
+
+  const cannonRingMat = new THREE.MeshStandardMaterial({
+    color: 0x39ff6a,
+    emissive: 0x39ff6a,
+    emissiveIntensity: 1.8,
+    roughness: 0.2,
+  });
+  cannon.coreMat = cannonRingMat;
+  const baseGlowRing = new THREE.Mesh(new THREE.TorusGeometry(0.66, 0.045, 10, 28), cannonRingMat);
+  baseGlowRing.rotation.x = Math.PI / 2;
+  baseGlowRing.position.y = 0.35;
+  cannonRoot.add(baseGlowRing);
+
+  // Swiveling Turret Head (rotates to aim where you tap!)
+  const turretGroup = new THREE.Group();
+  turretGroup.position.y = 0.42;
+  cannonRoot.add(turretGroup);
+  cannon.turretGroup = turretGroup;
+
+  const turretHousing = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.46, 0.52, 0.34, 16),
+    chromeMaterial
+  );
+  turretHousing.castShadow = true;
+  turretGroup.add(turretHousing);
+
+  // Recoiling Twin-Rail Plasma Barrel (aligned along local +X so rotation.y = -aimAngle points directly at target)
+  const barrelGroup = new THREE.Group();
+  turretGroup.add(barrelGroup);
+  cannon.barrelGroup = barrelGroup;
+
+  const plasmaCore = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.11, 0.13, 1.05, 14),
+    cannonRingMat
+  );
+  plasmaCore.rotation.z = -Math.PI / 2;
+  plasmaCore.position.set(0.55, 0.04, 0);
+  barrelGroup.add(plasmaCore);
+
+  // Twin chrome outer rails flanking the plasma core
+  for (const offsetZ of [-0.17, 0.17]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.14, 0.08), chromeMaterial);
+    rail.position.set(0.58, 0.04, offsetZ);
+    rail.castShadow = true;
+    barrelGroup.add(rail);
+  }
+
+  // Muzzle tip collar
+  const muzzle = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.16, 0.14, 14), chromeMaterial);
+  muzzle.rotation.z = -Math.PI / 2;
+  muzzle.position.set(1.12, 0.04, 0);
+  barrelGroup.add(muzzle);
+
+  // Subtle holographic aiming laser sightline
+  const sightMat = new THREE.MeshBasicMaterial({
+    color: 0x39ff6a,
+    transparent: true,
+    opacity: 0.14,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const sightLine = new THREE.Mesh(new THREE.BoxGeometry(7.5, 0.02, 0.025), sightMat);
+  sightLine.position.set(4.9, 0.04, 0);
+  barrelGroup.add(sightLine);
+
+  const muzzleLight = new THREE.PointLight(0x39ff88, 1.5, 6.5, 1.8);
+  muzzleLight.position.set(1.2, 0.35, 0);
+  turretGroup.add(muzzleLight);
+  cannon.muzzleLight = muzzleLight;
+
+  turretGroup.rotation.y = -cannon.aimAngle;
+  tableGroup.add(cannonRoot);
+
+  // Dark Drain Chutes on Left & Right of the Cannon
+  for (const side of [-1, 1]) {
+    const drainWell = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.85, 1.05),
+      new THREE.MeshBasicMaterial({ color: 0x020408, transparent: true, opacity: 0.85 })
+    );
+    drainWell.rotation.x = -Math.PI / 2;
+    drainWell.position.set(side * 1.75, 0.003, hh - 0.38);
+    tableGroup.add(drainWell);
+  }
 }
 
 buildAlienPinballTable();
@@ -803,69 +1011,148 @@ function launchBall() {
   state.x = 3.55;
   state.z = -hh * 0.54;
   state.y = BOARD.ballRadius;
-  state.vx = -6.4 - Math.random() * 2.2;
-  state.vz = -13.8 - Math.random() * 2.4;
+  state.vx = -6.2 - Math.random() * 2.2;
+  state.vz = -13.5 - Math.random() * 2.4;
   state.vy = 0;
   ballMesh.visible = true;
   drainOverlay.classList.add('hidden');
-  sound.playFlipper(true);
+  sound.playLaserFire(false);
 }
 
-// Multi-Touch Lower-Corner Flipper Controls
-const activeLeftPointers = new Set();
-const activeRightPointers = new Set();
+// ============================================================================
+// CLICK / TAP ANYWHERE TO FIRE STATIONARY LASER CANNON
+// ============================================================================
+const raycaster = new THREE.Raycaster();
+const playfieldPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -BOARD.ballRadius);
+const rayHitPt = new THREE.Vector3();
 
-function setFlipperPressed(sideIndex, pressed) {
-  const f = flippers[sideIndex];
-  if (!f) return;
-  if (pressed && !f.pressed) {
-    sound.playFlipper(true);
-  } else if (!pressed && f.pressed) {
-    sound.playFlipper(false);
+function screenToBoardPoint(clientX, clientY) {
+  const ndcX = (clientX / window.innerWidth) * 2 - 1;
+  const ndcY = -(clientY / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
+  if (raycaster.ray.intersectPlane(playfieldPlane, rayHitPt)) {
+    return { x: rayHitPt.x, z: rayHitPt.z };
   }
-  f.pressed = pressed;
-  const zone = sideIndex === 0 ? leftFlipZone : rightFlipZone;
-  zone.classList.toggle('active', pressed);
+  return { x: 0, z: 0 };
 }
 
-function bindFlipperZone(el, sideIndex, pointerSet) {
-  el.addEventListener('pointerdown', (e) => {
-    e.preventDefault();
-    sound.unlock();
-    pointerSet.add(e.pointerId);
-    el.setPointerCapture(e.pointerId);
-    setFlipperPressed(sideIndex, true);
-  });
-  const release = (e) => {
-    pointerSet.delete(e.pointerId);
-    if (pointerSet.size === 0) {
-      setFlipperPressed(sideIndex, false);
+function fireLaserAt(targetX, targetZ) {
+  const now = performance.now();
+  if (now - cannon.lastFireTime < 95) return; // crisp rapid-fire cap
+  cannon.lastFireTime = now;
+
+  // Aim direction from stationary cannon at bottom center toward tapped point
+  let dx = targetX - cannon.x;
+  let dz = targetZ - cannon.z;
+  // Clamp upward so tapping near the very bottom still fires into the playfield
+  if (dz > -0.35) dz = -0.35;
+  const len = Math.hypot(dx, dz);
+  const dirX = dx / len;
+  const dirZ = dz / len;
+
+  cannon.targetAngle = Math.atan2(dirZ, dirX);
+  cannon.aimAngle = cannon.targetAngle;
+  if (cannon.turretGroup) cannon.turretGroup.rotation.y = -cannon.aimAngle;
+  cannon.recoil = 0.30;
+  cannon.muzzleFlash = 1.0;
+
+  const muzzleX = cannon.x + dirX * 1.15;
+  const muzzleZ = cannon.z + dirZ * 1.15;
+
+  // Find where the laser ray hits the cabinet boundary
+  const hw = BOARD.width / 2;
+  const hh = activeHeight / 2;
+  let tWall = 40;
+  if (dirX > 1e-4) tWall = Math.min(tWall, (hw - muzzleX) / dirX);
+  else if (dirX < -1e-4) tWall = Math.min(tWall, (-hw - muzzleX) / dirX);
+  if (dirZ < -1e-4) tWall = Math.min(tWall, (-hh - muzzleZ) / dirZ);
+
+  // Check ray intersection against the chrome steel ball (generous responsive hit window!)
+  const toBallX = state.x - muzzleX;
+  const toBallZ = state.z - muzzleZ;
+  const proj = toBallX * dirX + toBallZ * dirZ;
+  let hitBall = false;
+  let endX = muzzleX + dirX * tWall;
+  let endZ = muzzleZ + dirZ * tWall;
+
+  if (state.phase === 'playing' && proj > -0.4 && proj < tWall) {
+    const closestX = muzzleX + dirX * Math.max(0, proj);
+    const closestZ = muzzleZ + dirZ * Math.max(0, proj);
+    const perpDist = Math.hypot(state.x - closestX, state.z - closestZ);
+    const hitRadius = BOARD.ballRadius + 0.62;
+
+    if (perpDist <= hitRadius) {
+      hitBall = true;
+      endX = state.x - dirX * BOARD.ballRadius * 0.85;
+      endZ = state.z - dirZ * BOARD.ballRadius * 0.85;
+
+      // Directional physics blast impulse!
+      // Aiming slightly left/right of the ball steers it cleanly across the table.
+      const offsetX = (state.x - closestX) * 1.4;
+      const blastDirX = dirX + offsetX;
+      const blastDirZ = dirZ;
+      const bLen = Math.hypot(blastDirX, blastDirZ) || 1;
+      const bnx = blastDirX / bLen;
+      const bnz = blastDirZ / bLen;
+
+      // Stronger kick when saving the ball close to the bottom!
+      const closeness = THREE.MathUtils.clamp(1 - proj / (activeHeight * 0.9), 0.25, 1.0);
+      const blastImpulse = 15.0 + closeness * 7.5;
+
+      // Cancel downward fall velocity and launch sharply along the laser vector
+      if (state.vz > 0) state.vz *= 0.15;
+      state.vx = state.vx * 0.35 + bnx * blastImpulse;
+      state.vz = Math.min(state.vz, 0) * 0.35 + bnz * blastImpulse;
+
+      // Shower of blazing plasma + incandescent metal sparks off the steel ball!
+      spawnSparks(endX, endZ, -dirX, -dirZ, 18, 9.5, 'plasma');
+      spawnSparks(endX, endZ, bnx, bnz, 14, 11.5, 'metal');
+
+      impactLight.color.setHex(0x5dffaa);
+      impactLight.position.set(endX, 0.7, endZ);
+      impactLight.intensity = 10.0;
+
+      addScore(25);
+      sound.playLaserFire(true);
     }
-  };
-  el.addEventListener('pointerup', release);
-  el.addEventListener('pointercancel', release);
-}
-bindFlipperZone(leftFlipZone, 0, activeLeftPointers);
-bindFlipperZone(rightFlipZone, 1, activeRightPointers);
+  }
 
-// Desktop Keyboard Controls
+  if (!hitBall) {
+    // Laser scorches the metal cabinet wall with sizzling sparks!
+    spawnSparks(endX, endZ, -dirX, -dirZ, 12, 7.5, 'plasma');
+    impactLight.color.setHex(0x00e5ff);
+    impactLight.position.set(endX, 0.6, endZ);
+    impactLight.intensity = 5.5;
+    sound.playLaserFire(false);
+  }
+
+  spawnLaserBeam(muzzleX, muzzleZ, endX, endZ, hitBall);
+}
+
+// Pointer / Touch Listeners on Canvas
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (state.phase !== 'playing') return;
+  e.preventDefault();
+  sound.unlock();
+  const pt = screenToBoardPoint(e.clientX, e.clientY);
+  fireLaserAt(pt.x, pt.z);
+});
+
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (state.phase !== 'playing') return;
+  const pt = screenToBoardPoint(e.clientX, e.clientY);
+  let dx = pt.x - cannon.x;
+  let dz = pt.z - cannon.z;
+  if (dz > -0.35) dz = -0.35;
+  cannon.targetAngle = Math.atan2(dz, dx);
+});
+
 window.addEventListener('keydown', (e) => {
-  const k = e.key.toLowerCase();
-  if (k === 'arrowleft' || k === 'a' || k === 'z') {
-    sound.unlock();
-    setFlipperPressed(0, true);
-  } else if (k === 'arrowright' || k === 'd' || k === '/') {
-    sound.unlock();
-    setFlipperPressed(1, true);
-  } else if (k === ' ' || k === 'enter') {
+  if (e.key === ' ' || e.key === 'Enter') {
     if (state.phase === 'drained') launchBall();
     else if (state.phase === 'gameover') startNewGame();
+    else if (state.phase === 'playing') fireLaserAt(state.x, state.z);
   }
-});
-window.addEventListener('keyup', (e) => {
-  const k = e.key.toLowerCase();
-  if (k === 'arrowleft' || k === 'a' || k === 'z') setFlipperPressed(0, false);
-  else if (k === 'arrowright' || k === 'd' || k === '/') setFlipperPressed(1, false);
 });
 
 // Gentle iPhone Tilt Nudge + Subtle 3D Box Parallax
@@ -895,39 +1182,27 @@ function closestPointOnSegment(px, pz, x1, z1, x2, z2) {
   return { x: x1 + dx * t, z: z1 + dz * t, t };
 }
 
-// 8-Substep Pinball Physics
+// 8-Substep Pinball Physics with Metal-on-Metal Sparks!
 const ROLL_AXIS = new THREE.Vector3();
 const ROLL_QUAT = new THREE.Quaternion();
 
 function stepPhysics(dt) {
-  for (const f of flippers) {
-    const target = f.pressed ? f.activeAngle : f.restAngle;
-    const speed = f.pressed ? 29.0 : 17.5;
-    const diff = target - f.angle;
-    const maxStep = speed * dt;
-    const prevAngle = f.angle;
-    if (Math.abs(diff) <= maxStep) f.angle = target;
-    else f.angle += Math.sign(diff) * maxStep;
-    f.omega = (f.angle - prevAngle) / Math.max(dt, 1e-5);
-    f.group.rotation.y = -f.angle;
-  }
-
   if (state.phase !== 'playing') return;
 
   const R = BOARD.ballRadius;
   const hw = BOARD.width / 2 - R;
   const hh = activeHeight / 2;
 
-  // Classic pinball slope gravity + subtle tilt nudge
+  // Classic pinball slope gravity + gentle tilt nudge
   state.vx += state.tiltX * 6.5 * dt;
-  state.vz += (12.4 + state.tiltZ * 3.0) * dt;
+  state.vz += (11.6 + state.tiltZ * 3.0) * dt;
 
-  const damping = Math.exp(-0.16 * dt);
+  const damping = Math.exp(-0.15 * dt);
   state.vx *= damping;
   state.vz *= damping;
 
   const speed = Math.hypot(state.vx, state.vz);
-  const maxSpeed = 24.5;
+  const maxSpeed = 25.0;
   if (speed > maxSpeed) {
     state.vx = (state.vx / speed) * maxSpeed;
     state.vz = (state.vz / speed) * maxSpeed;
@@ -938,25 +1213,37 @@ function stepPhysics(dt) {
   state.x += state.vx * dt;
   state.z += state.vz * dt;
 
-  // 1. Outer Cabinet Walls
-  const wallBounce = 0.66;
+  // 1. Outer Titanium Cabinet Walls (sparks on hard metal hits!)
+  const wallBounce = 0.68;
   if (state.x < -hw) {
     state.x = -hw;
-    if (Math.abs(state.vx) > 1.0) sound.playWallHit(Math.abs(state.vx) / 10);
-    state.vx = Math.abs(state.vx) * wallBounce;
+    const impact = Math.abs(state.vx);
+    if (impact > 1.2) {
+      sound.playWallHit(impact / 10);
+      if (impact > 3.2) spawnSparks(-hw - R * 0.5, state.z, 1, 0, Math.min(18, Math.floor(impact * 1.4)), impact * 0.9, 'metal');
+    }
+    state.vx = impact * wallBounce;
   } else if (state.x > hw) {
     state.x = hw;
-    if (Math.abs(state.vx) > 1.0) sound.playWallHit(Math.abs(state.vx) / 10);
-    state.vx = -Math.abs(state.vx) * wallBounce;
+    const impact = Math.abs(state.vx);
+    if (impact > 1.2) {
+      sound.playWallHit(impact / 10);
+      if (impact > 3.2) spawnSparks(hw + R * 0.5, state.z, -1, 0, Math.min(18, Math.floor(impact * 1.4)), impact * 0.9, 'metal');
+    }
+    state.vx = -impact * wallBounce;
   }
   if (state.z < -(hh - R)) {
     state.z = -(hh - R);
-    if (Math.abs(state.vz) > 1.0) sound.playWallHit(Math.abs(state.vz) / 10);
-    state.vz = Math.abs(state.vz) * wallBounce;
+    const impact = Math.abs(state.vz);
+    if (impact > 1.2) {
+      sound.playWallHit(impact / 10);
+      if (impact > 3.2) spawnSparks(state.x, -(hh - R * 0.5), 0, 1, Math.min(18, Math.floor(impact * 1.4)), impact * 0.9, 'metal');
+    }
+    state.vz = impact * wallBounce;
   }
 
-  // Drain check
-  if (state.z > hh + R * 0.4) {
+  // Drain check (bottom left & right chutes past the laser cannon)
+  if (state.z > hh + R * 0.35) {
     ballMesh.visible = false;
     sound.playDrain();
     if (state.ballNum < state.maxBalls) {
@@ -976,7 +1263,29 @@ function stepPhysics(dt) {
     return;
   }
 
-  // 2. Guide Rails & Arch Deflectors
+  // 2. Stationary Laser Cannon Base Collision (armored chrome deflection + sparks!)
+  {
+    const dx = state.x - cannon.x;
+    const dz = state.z - cannon.z;
+    const dist = Math.hypot(dx, dz);
+    const minDist = R + cannon.baseRadius;
+    if (dist < minDist && dist > 1e-6) {
+      const nx = dx / dist;
+      const nz = dz / dist;
+      state.x = cannon.x + nx * (minDist + 0.01);
+      state.z = cannon.z + nz * (minDist + 0.01);
+      const vn = state.vx * nx + state.vz * nz;
+      if (vn < 0) {
+        const impact = -vn;
+        sound.playWallHit(impact / 8);
+        spawnSparks(cannon.x + nx * cannon.baseRadius, cannon.z + nz * cannon.baseRadius, nx, nz, Math.min(20, Math.floor(impact * 1.6) + 5), Math.max(5, impact * 0.9), 'metal');
+        state.vx -= 1.55 * vn * nx;
+        state.vz -= 1.55 * vn * nz;
+      }
+    }
+  }
+
+  // 3. Stainless Steel Guide Rails & Arch Deflectors (metal-on-metal sparks!)
   for (const seg of wallSegments) {
     const cp = closestPointOnSegment(state.x, state.z, seg.x1, seg.z1, seg.x2, seg.z2);
     const dx = state.x - cp.x;
@@ -990,14 +1299,18 @@ function stepPhysics(dt) {
       state.z += nz * (minDist - dist);
       const vn = state.vx * nx + state.vz * nz;
       if (vn < 0) {
-        if (-vn > 1.2) sound.playWallHit(-vn / 10);
+        const impact = -vn;
+        if (impact > 1.0) sound.playWallHit(impact / 9);
+        if (impact > 2.5) {
+          spawnSparks(cp.x + nx * seg.r, cp.z + nz * seg.r, nx, nz, Math.min(20, Math.floor(impact * 1.6)), impact * 0.95, 'metal');
+        }
         state.vx -= (1 + seg.bounce) * vn * nx;
         state.vz -= (1 + seg.bounce) * vn * nz;
       }
     }
   }
 
-  // 3. Alien Shield Standup Targets (all 3 -> OVERDRIVE 2X!)
+  // 4. Alien Shield Standup Targets
   for (const t of shieldTargets) {
     const dx = state.x - t.x;
     const dz = Math.max(-t.halfZ, Math.min(t.halfZ, state.z - t.z));
@@ -1005,6 +1318,7 @@ function stepPhysics(dt) {
     const dist = Math.hypot(dx, state.z - nearZ);
     if (dist < R + 0.14) {
       t.flash = 1.0;
+      spawnSparks(t.x, nearZ, Math.sign(dx) || 1, 0, 12, 8.0, 'metal');
       if (!t.hit) {
         t.hit = true;
         t.mat.color.setHex(0x39ff6a);
@@ -1035,7 +1349,7 @@ function stepPhysics(dt) {
     }
   }
 
-  // 4. Glowing Plasma Slingshots
+  // 5. Glowing Plasma Slingshots (with metal sparks!)
   for (const s of slingshots) {
     const cp = closestPointOnSegment(state.x, state.z, s.x1, s.z1, s.x2, s.z2);
     const dx = state.x - cp.x;
@@ -1053,13 +1367,14 @@ function stepPhysics(dt) {
         state.vx += nx * (kick - vn);
         state.vz += nz * (kick - vn);
         s.flash = 1.0;
+        spawnSparks(cp.x + nx * s.r, cp.z + nz * s.r, nx, nz, 16, 10.0, 'metal');
         addScore(75);
         sound.playSlingshot();
       }
     }
   }
 
-  // 5. Glowing UFO Pop Bumpers
+  // 6. Glowing UFO Pop Bumpers (shower of metal-on-metal sparks!)
   for (const b of bumpers) {
     const dx = state.x - b.x;
     const dz = state.z - b.z;
@@ -1074,52 +1389,9 @@ function stepPhysics(dt) {
       state.vx = nx * kickSpeed;
       state.vz = nz * kickSpeed;
       b.flash = 1.0;
+      spawnSparks(b.x + nx * b.r, b.z + nz * b.r, nx, nz, 22, 11.5, 'metal');
       addScore(b.points);
       sound.playUFOBumper(b.pitch);
-    }
-  }
-
-  // 6. Flippers (swept capsule + angular velocity launch)
-  for (const f of flippers) {
-    const x1 = f.pivotX;
-    const z1 = f.pivotZ;
-    const x2 = x1 + Math.cos(f.angle) * f.len;
-    const z2 = z1 + Math.sin(f.angle) * f.len;
-
-    const cp = closestPointOnSegment(state.x, state.z, x1, z1, x2, z2);
-    const dx = state.x - cp.x;
-    const dz = state.z - cp.z;
-    const dist = Math.hypot(dx, dz);
-    const minDist = R + f.r;
-
-    if (dist < minDist && dist > 1e-6) {
-      const nx = dx / dist;
-      const nz = dz / dist;
-      state.x += nx * (minDist - dist + 0.005);
-      state.z += nz * (minDist - dist + 0.005);
-
-      const rx = cp.x - x1;
-      const rz = cp.z - z1;
-      const vFlipX = -f.omega * rz;
-      const vFlipZ = f.omega * rx;
-
-      const relVx = state.vx - vFlipX;
-      const relVz = state.vz - vFlipZ;
-      const relVn = relVx * nx + relVz * nz;
-
-      if (relVn < 0) {
-        const restitution = Math.abs(f.omega) > 2.0 ? 0.8 : 0.42;
-        state.vx -= (1 + restitution) * relVn * nx;
-        state.vz -= (1 + restitution) * relVn * nz;
-
-        const flippingUp = (f.side === -1 && f.omega < -4) || (f.side === 1 && f.omega > 4);
-        if (flippingUp) {
-          const lever = 0.55 + cp.t * 0.85;
-          state.vx += nx * 4.8 * lever;
-          state.vz += nz * 6.0 * lever - 2.6 * lever;
-          sound.playWallHit(0.9);
-        }
-      }
     }
   }
 
@@ -1162,9 +1434,8 @@ function stepPhysics(dt) {
   }
 }
 
-// Dynamic Neon Arcade Light Show & Bumper Flash Decay
+// Dynamic Arcade Lights, Cannon Recoil & Impact Flash
 function updateArcadeLights(nowMs, dt) {
-  // Overdrive 2X countdown
   if (state.overdriveTimer > 0) {
     state.overdriveTimer = Math.max(0, state.overdriveTimer - dt);
     if (state.overdriveTimer === 0) {
@@ -1176,6 +1447,32 @@ function updateArcadeLights(nowMs, dt) {
   const pulse = Math.sin(nowMs * 0.005) * 0.5 + 0.5;
   const overdriveBoost = state.overdriveTimer > 0 ? 1.15 : 0;
 
+  // Smooth cannon turret tracking, recoil recovery & muzzle flash decay
+  if (cannon.turretGroup) {
+    const diff = cannon.targetAngle - cannon.aimAngle;
+    cannon.aimAngle += diff * Math.min(1, dt * 18);
+    cannon.turretGroup.rotation.y = -cannon.aimAngle;
+  }
+  if (cannon.recoil > 0) {
+    cannon.recoil = Math.max(0, cannon.recoil - dt * 2.4);
+  }
+  if (cannon.barrelGroup) {
+    cannon.barrelGroup.position.x = -cannon.recoil;
+  }
+  if (cannon.muzzleFlash > 0) {
+    cannon.muzzleFlash = Math.max(0, cannon.muzzleFlash - dt * 7.5);
+  }
+  if (cannon.muzzleLight) {
+    cannon.muzzleLight.intensity = 1.4 + pulse * 0.4 + cannon.muzzleFlash * 10.0;
+  }
+  if (cannon.coreMat) {
+    cannon.coreMat.emissiveIntensity = 1.5 + pulse * 0.5 + cannon.muzzleFlash * 3.5;
+  }
+
+  if (impactLight.intensity > 0) {
+    impactLight.intensity = Math.max(0, impactLight.intensity - dt * 42);
+  }
+
   if (coreRingMat) {
     coreRingMat.emissiveIntensity = 0.95 + pulse * 0.9 + overdriveBoost;
   }
@@ -1185,15 +1482,11 @@ function updateArcadeLights(nowMs, dt) {
   }
 
   for (const b of bumpers) {
-    if (b.flash > 0) {
-      b.flash = Math.max(0, b.flash - dt * 4.6);
-    }
+    if (b.flash > 0) b.flash = Math.max(0, b.flash - dt * 4.6);
     const pop = 1 + b.flash * 0.16;
     b.group.scale.set(pop, 1 + b.flash * 0.12, pop);
     b.glowMat.emissiveIntensity = 1.35 + pulse * 0.35 + b.flash * 3.8 + overdriveBoost * 0.6;
-    if (b.light) {
-      b.light.intensity = 2.4 + pulse * 0.6 + b.flash * 8.0 + overdriveBoost * 1.4;
-    }
+    if (b.light) b.light.intensity = 2.4 + pulse * 0.6 + b.flash * 8.0 + overdriveBoost * 1.4;
   }
 
   for (const s of slingshots) {
@@ -1201,14 +1494,13 @@ function updateArcadeLights(nowMs, dt) {
     s.mat.emissiveIntensity = 1.3 + s.flash * 3.2;
   }
 
-  // Subtle tilt reflection shift on glossy playfield & steel ball
   if (scene.environmentRotation) {
     scene.environmentRotation.set(state.tiltZ * 0.35, 0, -state.tiltX * 0.35);
   }
   keyLight.position.set(-4.5 - state.tiltX * 4.5, 16, -6.5 - state.tiltZ * 4.5);
 }
 
-// Start & Drain Button Handlers
+// Start & Drain Handlers
 async function handleStart() {
   sound.unlock();
 
@@ -1229,8 +1521,6 @@ async function handleStart() {
 
   startOverlay.classList.add('hidden');
   hudEl.classList.remove('hidden');
-  leftFlipZone.classList.remove('hidden');
-  rightFlipZone.classList.remove('hidden');
   state.needsAutoZero = true;
   startNewGame();
 }
@@ -1264,13 +1554,14 @@ function animate(now) {
   contactShadow.position.set(state.x, 0.008, state.z);
   contactShadow.visible = ballMesh.visible;
 
-  // Accurate off-axis 3D box parallax (cabinet frame stays 100% locked to screen edges)
   const targetEyeX = -state.tiltX * 2.8;
   const targetEyeZ = -state.tiltZ * 2.8;
   smoothEyeX += (targetEyeX - smoothEyeX) * 0.14;
   smoothEyeZ += (targetEyeZ - smoothEyeZ) * 0.14;
   updateOffAxisCamera(smoothEyeX, smoothEyeZ);
 
+  updateSparks(frameDt);
+  updateLaserBeams(frameDt);
   updateArcadeLights(now, frameDt);
   composer.render();
 }

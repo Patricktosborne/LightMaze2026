@@ -24,21 +24,68 @@ export class SoundEngine {
   playWallHit(intensity = 0.5) {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
-    if (now - this.lastHitTime < 0.035) return;
+    if (now - this.lastHitTime < 0.032) return;
     this.lastHitTime = now;
 
-    const gainVal = Math.min(0.28, Math.max(0.03, intensity * 0.22));
+    const gainVal = Math.min(0.3, Math.max(0.03, intensity * 0.24));
+    // Crisp metallic clink
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(240 + Math.random() * 60, now);
-    osc.frequency.exponentialRampToValueAtTime(90, now + 0.045);
-    gain.gain.setValueAtTime(gainVal, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+    osc.frequency.setValueAtTime(1450 + Math.random() * 450, now);
+    osc.frequency.exponentialRampToValueAtTime(320, now + 0.04);
+    gain.gain.setValueAtTime(gainVal * 0.75, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
     osc.connect(gain);
     gain.connect(this.ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.055);
+    osc.stop(now + 0.05);
+
+    // Body resonance
+    const body = this.ctx.createOscillator();
+    const bodyGain = this.ctx.createGain();
+    body.type = 'sine';
+    body.frequency.setValueAtTime(280 + Math.random() * 60, now);
+    body.frequency.exponentialRampToValueAtTime(95, now + 0.05);
+    bodyGain.gain.setValueAtTime(gainVal, now);
+    bodyGain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    body.connect(bodyGain);
+    bodyGain.connect(this.ctx.destination);
+    body.start(now);
+    body.stop(now + 0.06);
+  }
+
+  playLaserFire(hitBall = false) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+
+    // Punchy sci-fi plasma laser sweep
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(hitBall ? 1320 : 980, now);
+    osc.frequency.exponentialRampToValueAtTime(135, now + 0.13);
+    gain.gain.setValueAtTime(hitBall ? 0.22 : 0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.15);
+
+    if (hitBall) {
+      // Heavy metallic blast ping when the laser strikes the steel ball!
+      const ping = this.ctx.createOscillator();
+      const pingGain = this.ctx.createGain();
+      ping.type = 'triangle';
+      ping.frequency.setValueAtTime(520, now);
+      ping.frequency.exponentialRampToValueAtTime(160, now + 0.11);
+      pingGain.gain.setValueAtTime(0.28, now);
+      pingGain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      ping.connect(pingGain);
+      pingGain.connect(this.ctx.destination);
+      ping.start(now);
+      ping.stop(now + 0.125);
+    }
   }
 
   playFlipper(up = true) {
