@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="XENO Pinball" />
+  <meta name="apple-mobile-web-app-title" content="CYBER DRAGON" />
   <meta name="theme-color" content="#06090e" />
-  <title>XENO Pinball 3D</title>
+  <title>CYBER DRAGON Pinball 3D</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icon.svg" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
@@ -50,17 +50,25 @@
   <!-- Floating Arcade Callout Banner -->
   <div id="callout" class="callout hidden"></div>
 
+  <!-- Lower-Corner Multi-Touch Flipper Zones (Right also fires the Upper-Mid Flipper!) -->
+  <div id="flipper-left-zone" class="flipper-zone left hidden" aria-label="Left Flipper">
+    <div class="flipper-hint">L</div>
+  </div>
+  <div id="flipper-right-zone" class="flipper-zone right hidden" aria-label="Right & Mid Flipper">
+    <div class="flipper-hint">R</div>
+  </div>
+
   <!-- Start Screen -->
   <div id="start-overlay" class="overlay">
     <div class="card">
-      <div class="badge">ALIEN LASER PINBALL</div>
-      <h1>XENO<span>PINBALL</span></h1>
+      <div class="badge">CYBERPUNK ARCADE PINBALL</div>
+      <h1>CYBER<span>DRAGON</span></h1>
       <p class="subtitle">
-        <strong>Tap anywhere on the screen</strong> to fire the bottom laser cannon and blast the steel ball back into the UFO bumpers, warp lanes, and shield targets!
+        Tap <strong>lower-left</strong> &amp; <strong>lower-right</strong> for paddles (right also fires the <strong>upper-mid flipper</strong>). Hit the <strong>Blade Bumper</strong> to slice balls into mini-balls &amp; feed the hungry <strong>Cyber Dragon</strong> at the top!
       </p>
       <button id="start-btn" class="primary-btn">Launch Ball</button>
       <p class="hint">
-        Aim slightly left or right of the ball to steer your shots &bull; Tilt gently to nudge
+        Desktop: <strong>Left / Right</strong> or <strong>A / D</strong> &bull; Tilt gently to nudge
       </p>
     </div>
   </div>

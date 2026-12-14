@@ -206,6 +206,70 @@ export class SoundEngine {
     });
   }
 
+  playBladeSlice() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    // Razor-sharp metallic SHING!
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(2200, now);
+    osc.frequency.exponentialRampToValueAtTime(3400, now + 0.04);
+    osc.frequency.exponentialRampToValueAtTime(680, now + 0.18);
+    gain.gain.setValueAtTime(0.18, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.21);
+  }
+
+  playDragonChomp() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    // Heavy mechanical jaw snap + sub-bass growl
+    const snap = this.ctx.createOscillator();
+    const snapGain = this.ctx.createGain();
+    snap.type = 'sawtooth';
+    snap.frequency.setValueAtTime(160, now);
+    snap.frequency.exponentialRampToValueAtTime(42, now + 0.16);
+    snapGain.gain.setValueAtTime(0.32, now);
+    snapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    snap.connect(snapGain);
+    snapGain.connect(this.ctx.destination);
+    snap.start(now);
+    snap.stop(now + 0.19);
+
+    const clang = this.ctx.createOscillator();
+    const clangGain = this.ctx.createGain();
+    clang.type = 'triangle';
+    clang.frequency.setValueAtTime(720, now);
+    clang.frequency.exponentialRampToValueAtTime(190, now + 0.07);
+    clangGain.gain.setValueAtTime(0.24, now);
+    clangGain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    clang.connect(clangGain);
+    clangGain.connect(this.ctx.destination);
+    clang.start(now);
+    clang.stop(now + 0.09);
+  }
+
+  playDragonSpit() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(140, now);
+    osc.frequency.exponentialRampToValueAtTime(580, now + 0.08);
+    osc.frequency.exponentialRampToValueAtTime(120, now + 0.26);
+    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.29);
+  }
+
   playDrain() {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
