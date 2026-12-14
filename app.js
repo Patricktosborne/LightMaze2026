@@ -8,8 +8,8 @@ import {
   createDarkMetalTextures,
   createContactShadowTexture,
   createWallAOTexture,
-} from './textures.js';
-import { SoundEngine } from './audio.js';
+} from './textures.js?v=dragon1';
+import { SoundEngine } from './audio.js?v=dragon1';
 
 // DOM Elements
 const container = document.getElementById('canvas-container');
